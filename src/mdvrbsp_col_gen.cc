@@ -54,7 +54,8 @@ void build_subproblem(GRBModel &model, mt3 &x, vector<GRBVar> &y,
                     noise += instance.AFF[u][i] * x[{u, c_, m_}];
                 }
 
-          double sinr_at_channel = instance.AFF[i][i] / instance.B[i][cToBIdx(c)] - instance.NOI;
+          double sinr_at_channel =
+              instance.AFF[i][i] / instance.B[i][cToBIdx(c)] - instance.NOI;
           model.addConstr(x[{i, c, m}] * sinr_at_channel >= noise,
                           "sinr>=noise_" + to_string(i) + "_" + to_string(c) +
                               "_" + to_string(m));
@@ -108,27 +109,26 @@ int main(int argc, char *argv[]) {
       sub.set(GRB_IntParam_LogToConsole, 0);
       sub.optimize();
 
-      if (sub.get(GRB_IntAttr_Status) == GRB_OPTIMAL)
-        cout << "sub solved! objective: " << sub.get(GRB_DoubleAttr_ObjVal)
+      if (sub.get(GRB_IntAttr_Status) != GRB_OPTIMAL) {
+        cerr << "pricing not optimal, status " << sub.get(GRB_IntAttr_Status)
              << endl;
-
-      map<int, int> solution;
-      for (int l = 0; l < instance.N; ++l)
-        solution[l] = static_cast<int>(y[l].get(GRB_DoubleAttr_X) + .5);
-
-      map<int, GRBColumn> col;
-      for (int l = 0; l < instance.N; ++l)
-        if (solution[l] > 0)
-          col[l].addTerm(solution[l], masterConstrs[l]);
-
-      for (auto &e : col)
-        vars.emplace_back(
-            master.addVar(0.0, 1.0, 1.0, GRB_BINARY, e.second,
-                          "x" + to_string(loops) + "_" + to_string(e.first)));
-
-      double stop = 1 - sub.get(GRB_DoubleAttr_ObjVal);
-      if (approximatelyEqual(stop, 0.0) || definitelyLessThan(stop, 0.0))
         break;
+      }
+      cout << "sub solved! objective: " << sub.get(GRB_DoubleAttr_ObjVal)
+           << endl;
+
+      double reducedCost = 1 - sub.get(GRB_DoubleAttr_ObjVal);
+      if (approximatelyEqual(reducedCost, 0.0) ||
+          definitelyGreaterThan(reducedCost, 0.0))
+        break;
+
+      GRBColumn col;
+      for (int l = 0; l < instance.N; ++l)
+        if (y[l].get(GRB_DoubleAttr_X) > 0.5)
+          col.addTerm(1.0, masterConstrs[l]);
+
+      vars.emplace_back(master.addVar(0.0, 1.0, 1.0, GRB_BINARY, col,
+                                      "slot" + to_string(loops)));
     }
 
     cout << "======================" << endl;

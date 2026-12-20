@@ -196,8 +196,8 @@ inline void bigG(GRBModel *model, GRBVar *I, mt3 &Iij, mt3 &x) {
       for (int t = 0; t < instance.T; ++t) {
         string name = "bigG[" + to_string(i) + "," + to_string(c) + "," +
                       to_string(t) + "]";
-        model->addConstr(I[i] >= Iij[{i, c, t}] - instance.BM[i] * (1 - x[{i, c, t}]),
-                         name);
+        model->addConstr(
+            I[i] >= Iij[{i, c, t}] - instance.BM[i] * (1 - x[{i, c, t}]), name);
         cnt++;
       }
     }
@@ -215,8 +215,8 @@ inline void bigL(GRBModel *model, GRBVar *I, mt3 &Iij, mt3 &x) {
       for (int t = 0; t < instance.T; ++t) {
         string name = "bigL[" + to_string(i) + "," + to_string(c) + "," +
                       to_string(t) + "]";
-        model->addConstr(I[i] <= Iij[{i, c, t}] + instance.BM[i] * (1 - x[{i, c, t}]),
-                         name);
+        model->addConstr(
+            I[i] <= Iij[{i, c, t}] + instance.BM[i] * (1 - x[{i, c, t}]), name);
         cnt++;
       }
     }
@@ -233,7 +233,9 @@ inline void sinr(GRBModel *model, GRBVar *I, mt3 &x) {
         continue;
 
       for (int t = 0; t < instance.T; ++t) {
-        expr += (instance.AFF[i][i] / instance.B[i][cToBIdx(c)] - instance.NOI) * x[{i, c, t}];
+        expr +=
+            (instance.AFF[i][i] / instance.B[i][cToBIdx(c)] - instance.NOI) *
+            x[{i, c, t}];
       }
     }
 
@@ -262,7 +264,8 @@ inline void pairwise(GRBModel *model, mt3 &x, mt3 &z) {
           continue;
 
         int bw_idx = cToBIdx(c_i);
-        double aff = instance.B[i][bw_idx] * instance.AFF[j][i] / instance.AFF[i][i];
+        double aff =
+            instance.B[i][bw_idx] * instance.AFF[j][i] / instance.AFF[i][i];
         if (definitelyGreaterThan(aff, 1.0)) {
           GRBLinExpr expr = var_i;
           bool any = false;
@@ -473,30 +476,20 @@ double run(char **argv, bool pair, const Solution &sol, bool fix) {
 int main(int argc, char **argv) {
   absl::SetStderrThreshold(absl::LogSeverityAtLeast::kInfo);
   absl::InitializeLog();
-  string input_path = absl::StrCat(argv[3], "/U_", argv[1], "/", "MD-VRBSP_U_",
-                                   argv[1], "_", argv[2], ".json");
+  load_instance(argv[1]);
 
-  LOG(INFO) << "input path is " << input_path;
+  auto start = high_resolution_clock::now();
+  const Solution sol = CH_MDVRBSP();
+  instance.T = sol.slots.size();
 
-  load_instance(input_path);
+  LOG(INFO) << instance.T;
 
-  json converted;
-  to_json(converted, instance);
-
-  std::ofstream o("pretty.json");
-  o << std::setw(4) << converted << std::endl;
-  o.close();
-
-  // auto start = high_resolution_clock::now();
-  // const Solution sol = CH_MDVRBSP();
-  // instance.T = sol.slots.size();
-  //
-  // printf("CH o.f is %ud\n", instance.T);
-  //
   // auto stop = high_resolution_clock::now();
   // duration<double> ms_double = stop - start;
   // cout << "ch " << ms_double.count() << endl;
-  //
+
+  return 0;
+
   // // FILE *ch_obj = fopen("ch_obj", "a");
   // // fprintf(ch_obj, "%s,%u,%lf\n", argv[2], instance.T, ms_double.count());
   // // fclose(ch_obj);

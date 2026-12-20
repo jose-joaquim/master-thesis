@@ -1,5 +1,10 @@
 #include "basic.h"
 #include "absl/flags/flag.h"
+#include "absl/log/globals.h"
+#include "absl/log/initialize.h"
+#include "absl/log/log.h"
+#include "absl/strings/str_cat.h"
+
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -23,14 +28,6 @@ Instance instance;
 mt19937 gen{seed};
 uniform_int_distribution<> dist{0, MAX_CONN};
 map<pair<int, int>, vector<int>> overlappings;
-
-unordered_map<string, function<double(const vector<double> &)>>
-  algorithm_mapping = {{"mic", decoder_mic},
-             {"dp", decoder_dp},
-             {"gcsid", decoder_gcsid},
-             {"gcsid_plus", decoder_gcsid_plus},
-             {"gcsid_greedy", decoder_gcsid_greedy},
-             {"local_search", decoder_local_search}};
 
 ABSL_FLAG(
     std::string, ACTIVE_DECODER, "mic",
@@ -206,7 +203,8 @@ double computeConnectionThroughput(Connection &i, int bw) {
     i.SINR = instance.AFF[i.id][i.id] / (i.interference + instance.NOI);
 
     int mcs = 11;
-    while (mcs >= 0 && definitelyLessThan(i.SINR, instance.SINR[mcs][bToIdx(bw)]))
+    while (mcs >= 0 &&
+           definitelyLessThan(i.SINR, instance.SINR[mcs][bToIdx(bw)]))
       mcs--;
 
     if (mcs < 0) {
@@ -300,7 +298,8 @@ optional<vector<Channel>> split(Channel toSplit, vector<double> *GMA) {
 }
 
 optional<Channel> try_insert(int conn_id, optional<Channel> ch) {
-  if (definitelyGreaterThan(instance.GMM[conn_id], instance.DR[11][bToIdx(ch->bandwidth)]))
+  if (definitelyGreaterThan(instance.GMM[conn_id],
+                            instance.DR[11][bToIdx(ch->bandwidth)]))
     return nullopt;
 
   ch = insertInChannel(*ch, conn_id);
@@ -308,7 +307,8 @@ optional<Channel> try_insert(int conn_id, optional<Channel> ch) {
     return nullopt;
 
   for (Connection &conn : ch->connections)
-    if (definitelyLessThan(conn.SINR, instance.B[conn.id][bToIdx(ch->bandwidth)]))
+    if (definitelyLessThan(conn.SINR,
+                           instance.B[conn.id][bToIdx(ch->bandwidth)]))
       return nullopt;
 
   return ch;
@@ -319,7 +319,8 @@ bool can_split(const Channel &ch) {
     return false;
 
   for (const auto &conn : ch.connections)
-    if (definitelyLessThan(instance.DR[11][bToIdx(ch.bandwidth / 2)], instance.GMM[conn.id]))
+    if (definitelyLessThan(instance.DR[11][bToIdx(ch.bandwidth / 2)],
+                           instance.GMM[conn.id]))
       return false;
 
   return true;
@@ -827,12 +828,6 @@ double decoder_local_search(const vector<double> &variables) {
   return -1.0 * sol.throughput_;
 }
 
-// =====================================================================
-// Solution::decode : dispatches to whichever decoder is active. No need
-// to compute a permutation here — each decoder builds its own via
-// build_permutation(variables), reading k2 only when relevant.
-// =====================================================================
-
 double Solution::decode(std::vector<double> variables) const {
   std::string decoder_flag = absl::GetFlag(FLAGS_ACTIVE_DECODER);
   return algorithm_mapping.at(decoder_flag)(variables);
@@ -846,7 +841,7 @@ Solution CH_MDVRBSP() {
   Channel ch160(160, {});
   Channel ch80(80, {});
   Channel ch20(20, {});
-  vector<Channel> chs{ch160, ch160, ch80, ch20};
+  vector<Channel> chs{ch160, ch160, ch80, ch80, ch20};
   TimeSlot dummy_ts(chs);
   Solution ret({dummy_ts});
 
@@ -856,8 +851,6 @@ Solution CH_MDVRBSP() {
 
   for (int conn : links) {
     for (int t = 0; t < ret.slots.size(); t++) {
-      if (conn < t)
-        continue;
       for (int c = 0; c < ret(t).channels.size(); c++) {
         auto rst = try_insert(conn, ret(t, c));
 
@@ -1708,7 +1701,8 @@ void sinr(GRBModel *model, GRBVar I[], GRBVar y[][BAND][M]) {
 
     for (int b = 0; b < 4; ++b)
       for (int m = 0; m < 12; ++m)
-        expr += (instance.AFF[i][i] / instance.SINR[m][b] - instance.NOI) * y[i][b][m];
+        expr += (instance.AFF[i][i] / instance.SINR[m][b] - instance.NOI) *
+                y[i][b][m];
 
     model->addConstr(I[i] <= expr, "sinr" + to_string(i));
   }
@@ -2078,8 +2072,7 @@ void from_json(const json &j, Instance &inst) {
 
   if (inst.N <= 0 || inst.N > MAX_CONN || inst.receivers.size() != inst.N ||
       inst.senders.size() != inst.N || inst.GMM.size() != inst.N ||
-      inst.DR.size() != M || inst.SINR.size() != M ||
-      inst.overlap.size() != C)
+      inst.DR.size() != M || inst.SINR.size() != M || inst.overlap.size() != C)
     throw std::invalid_argument("invalid instance dimensions");
   for (int i = 0; i < M; ++i)
     if (inst.DR[i].size() != BAND || inst.SINR[i].size() != BAND)

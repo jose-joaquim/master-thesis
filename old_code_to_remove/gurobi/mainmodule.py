@@ -189,6 +189,8 @@ def read_instance(
             for j in range(4):
                 SINR[i][j] = float(aux[j])
 
+        SINR[8][1] = 29
+
         convertTableToMW(SINR, SINR)
 
         distanceAndInterference(
@@ -244,7 +246,7 @@ def average_spec_qtd(nConnections, gamma, dataRates):
 def initialize():
     load_overlap()
 
-    U_n = 8
+    U_n = int(sys.argv[2])
     receivers = [[0 for i in range(2)] for _ in range(U_n)]
     senders = [[0 for i in range(2)] for _ in range(U_n)]
     DR = [[0 for i in range(4)] for _ in range(12)]
@@ -276,8 +278,10 @@ def initialize():
         "senders": senders,
         "data_rates": DR,
         "SINR": SINR,
+        "gamma": gamma,
+        "overlap": overlap,
     }
-    with open(f"{sys.argv[1]}.json", "w") as f:
+    with open(f"{sys.argv[1].replace('.txt', '')}.json", "w") as f:
         json.dump(instance, f, indent=2)
 
     sys.exit(1)
