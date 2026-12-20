@@ -1,5 +1,33 @@
 # master-thesis
 
+## Building
+
+One configure builds every executable:
+
+```sh
+cmake --preset release            # or: debug
+cmake --build --preset release    # all executables
+cmake --build --preset brkga      # a single one (see CMakePresets.json)
+```
+
+Targets that need Gurobi (`vrbsp_ip`, `vns_math_solver`, `mdvrbsp_ip`,
+`mdvrbsp_col_gen`) are skipped with a warning when Gurobi is not found (set
+`GUROBI_HOME`), and `brkga_decoder` is skipped when OpenMP is not found. Turn
+them off explicitly with `-DWITH_GUROBI=OFF` / `-DWITH_BRKGA=OFF`.
+
+Each executable is linked from these libraries. No source file is compiled
+differently per executable.
+
+| Library          | Sources                 | Contents                                                        |
+| ---------------- | ----------------------- | --------------------------------------------------------------- |
+| `wsched_core`    | `src/core/`             | instance, solution model, channel ops, DP partitioning, heuristics, DP local search |
+| `vns`            | `src/vns.cc`            | VNS loop, parameterized by the local search                     |
+| `vrbsp_model`    | `src/ip/`               | Gurobi VRBSP model and IP local search                          |
+| `brkga_decoders` | `src/brkga/decoders.cc` | BRKGA decoders, selected at run time with `--ACTIVE_DECODER`    |
+| `brkga`          | `src/brkga/`            | BRKGA framework (OpenMP)                                        |
+
+## Inputs
+
 Solver inputs are JSON files (for example,
 `instances/du/U_8/MD-VRBSP_U_8_1.json`). Pass the file path as the first
 argument to `vns_pure`, `vrbsp_ip`, `mdvrbsp_col_gen`, or `brkga_decoder`.

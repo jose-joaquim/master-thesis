@@ -1,13 +1,16 @@
 #ifndef MASTER_BASIC_H_
 #define MASTER_BASIC_H_
 
-#include "absl/flags/declare.h"
 #include <cassert>
 #include <chrono>
 #include <cstdio>
 #include <functional>
 #include <map>
 #include <nlohmann/json.hpp>
+#include <optional>
+#include <random>
+#include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -27,18 +30,16 @@ using misi = map<int, unordered_set<int>>;
 struct Instance;
 class Solution;
 
-ABSL_DECLARE_FLAG(std::string, ACTIVE_DECODER);
-
-#if defined(USE_MATH_SOLVER) || defined(USE_VRBSP_IP) || defined(USE_MDVRBSP_IP)
-#include "gurobi_c++.h"
-#endif
-
 using ii = pair<int, int>;
 
 extern FILE *progress_file;
 
 extern const uint32_t seed;
 extern Instance instance;
+extern mt19937 gen;
+extern uniform_int_distribution<> dist;
+// overlappings[{channel, bandwidth}]: channels of that bandwidth overlapping it
+extern map<pair<int, int>, vector<int>> overlappings;
 
 struct Instance {
   int N = 0;
@@ -131,6 +132,9 @@ public:
   void get_optimal_solution(Solution &, int, int, bool);
 
   vector<Connection> get_scheduled_connections() const;
+
+  // BRKGA fitness. Defined in src/brkga_decoders.cc, so only executables
+  // that link the brkga_decoders library may call it.
   double decode(std::vector<double>) const;
 
   bool operator<(const Solution &) const;
@@ -147,8 +151,6 @@ void from_json(const json &, Instance &);
 void to_json(json &, const Solution &);
 
 void init(void);
-
-vector<Solution> vns(string);
 
 bool is_feasible(const Solution &, bool);
 
@@ -221,8 +223,6 @@ void removeAllOccurrences(Solution &sol, int id);
 
 double optimal_partitioning_global(Solution &, bool = true);
 
-Solution local_search(const Solution &);
-
 optional<vector<Channel>> split(Channel toSplit, vector<double> *GMA = nullptr);
 
 void computeChannelThroughput(Channel &);
@@ -233,7 +233,8 @@ Solution CH_VRBSP();
 
 Solution CH_MDVRBSP();
 
-Solution local_search(const Solution &);
+// VNS local search that re-partitions channels with the DP (no math solver).
+Solution local_search_dp(const Solution &);
 
 Solution rebuild_solution(Solution);
 
@@ -251,39 +252,16 @@ int ChannelIdToBandwidth(int);
 
 void fix_channels(Solution &);
 
-double buildVRBSPSolution(vector<double>, vector<int>,
-                          optional<string> = std::nullopt);
-
 void label_channels(Solution &);
 
-#if defined(USE_MATH_SOLVER) || defined(USE_VRBSP_IP) || defined(USE_MDVRBSP_IP)
-void var_Iij(GRBModel *, GRBVar[][C], misi &);
+bool SINRfeas(const Connection &, int);
 
-void var_z(GRBModel *, GRBVar[][C], misi &);
+optional<Channel> try_insert(int, optional<Channel>);
 
-void var_I(GRBModel *, GRBVar[], misi &);
+bool can_split(const Channel &);
 
-void var_t(GRBModel *, GRBVar *, vector<int> &, misi &);
+int insert_connection_up_to_root(Solution &, int, int, int);
 
-void var_x(GRBModel *, GRBVar[][C], misi &);
-
-void var_y(GRBModel *, GRBVar[][BAND][M], misi &);
-
-void unique(GRBModel *, GRBVar[][C]);
-
-void couple(GRBModel *, GRBVar[][BAND][M], GRBVar[][C]);
-
-void ch_overlap(GRBModel *, GRBVar[][C], GRBVar[][C]);
-
-void interch(GRBModel *, GRBVar[][C], GRBVar[][C]);
-
-void bigG(GRBModel *, GRBVar[], GRBVar[][C], GRBVar[][C]);
-
-void bigL(GRBModel *, GRBVar[], GRBVar[][C], GRBVar[][C]);
-
-void sinr(GRBModel *, GRBVar[], GRBVar[][BAND][M]);
-
-Solution vrbsp(misi &);
-#endif
+void erase_connection_up_to_root(Solution &, int, int, int);
 
 #endif

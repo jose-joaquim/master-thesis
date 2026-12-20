@@ -1,4 +1,4 @@
-#include "basic.h"
+#include "vrbsp_ip.h"
 
 int main(int argc, char **argv) {
   load_instance(argv[1]);

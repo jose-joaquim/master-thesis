@@ -3,22 +3,16 @@ set(CMAKE_CXX_STANDARD 20)
 
 project(WirelessScheduling)
 
-option(USE_VNS_MATH_SOLVER "VNS using Math Solvers in Local Search" OFF)
-option(USE_VNS_PURE "VNS with DP in Local Search" OFF)
-option(USE_VRBSP_IP "VRBSP integer program" OFF)
-option(USE_MDVRBSP_IP "MDVRBSP integer program" OFF)
-option(USE_MVRBSP_COL_GEN "MDVRBSP with column geneneration" OFF)
-option(USE_BRKGA "MDVRBSP with column geneneration" OFF)
-
-if(NOT USE_VNS_MATH_SOLVER
-   AND NOT USE_VNS_PURE
-   AND NOT USE_VRBSP_IP
-   AND NOT USE_MDVRBSP_IP
-   AND NOT USE_MDVRBSP_COL_GEN
-   AND NOT USE_VRBSP_COL_GEN
-  AND NOT USE_BRKGA)
-  message(FATAL_ERROR "You need to select an option!")
-endif()
+# Every algorithm is its own executable, assembled at link time from the
+# libraries below. No library is compiled differently per executable.
+#
+#   wsched_core     instance, solution model, DP partitioning, heuristics
+#   vrbsp_model     Gurobi VRBSP model                  (needs WITH_GUROBI)
+#   brkga_decoders  BRKGA chromosome decoders
+#   brkga           BRKGA framework (OpenMP)            (needs WITH_BRKGA)
+#   vns             VNS loop shared by both VNS executables
+option(WITH_GUROBI "Build the executables that need Gurobi" ON)
+option(WITH_BRKGA "Build the BRKGA executable (needs OpenMP)" ON)
 
 option(CXX "enable C++ compilation" ON)
 
@@ -44,9 +38,69 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
-add_library(basic STATIC "./src/basic.cc")
 
-if(USE_BRKGA)
+# ---------------------------------------------------------------- core ----
+
+add_library(
+  wsched_core STATIC
+  src/core/channel.cc
+  src/core/constructive.cc
+  src/core/instance.cc
+  src/core/local_search_dp.cc
+  src/core/neighborhoods.cc
+  src/core/partitioning.cc
+  src/core/solution.cc
+  src/core/utils.cc)
+target_include_directories(wsched_core PUBLIC include)
+target_link_libraries(wsched_core PUBLIC nlohmann_json::nlohmann_json)
+
+add_library(vns STATIC src/vns.cc)
+target_link_libraries(vns PUBLIC wsched_core)
+
+add_executable(vns_pure src/vns_pure.cc)
+target_link_libraries(vns_pure vns)
+
+add_executable(vrbsp_col_gen src/vrbsp_col_gen.cc)
+target_link_libraries(vrbsp_col_gen wsched_core)
+
+# -------------------------------------------------------------- gurobi ----
+
+if(WITH_GUROBI)
+  find_package(GUROBI)
+endif()
+
+if(WITH_GUROBI AND GUROBI_FOUND)
+  add_library(gurobi INTERFACE)
+  target_include_directories(gurobi INTERFACE "${GUROBI_INCLUDE_DIRS}")
+  target_link_libraries(gurobi INTERFACE ${GUROBI_CXX_LIBRARY}
+                                         ${GUROBI_LIBRARY})
+
+  add_library(vrbsp_model STATIC src/ip/vrbsp_model.cc)
+  target_link_libraries(vrbsp_model PUBLIC wsched_core gurobi)
+
+  add_executable(vrbsp_ip src/vrbsp.cc)
+  target_link_libraries(vrbsp_ip vrbsp_model)
+
+  add_executable(vns_math_solver src/vns_math_solver.cc)
+  target_link_libraries(vns_math_solver vns vrbsp_model)
+
+  add_executable(mdvrbsp_ip src/mdvrbsp.cc)
+  target_link_libraries(mdvrbsp_ip wsched_core gurobi absl::log
+                        absl::log_initialize absl::log_globals)
+
+  add_executable(mdvrbsp_col_gen src/mdvrbsp_col_gen.cc)
+  target_link_libraries(mdvrbsp_col_gen wsched_core gurobi)
+elseif(WITH_GUROBI)
+  message(WARNING "Gurobi not found: skipping vrbsp_ip, vns_math_solver, "
+                  "mdvrbsp_ip and mdvrbsp_col_gen (set GUROBI_HOME).")
+endif()
+
+# --------------------------------------------------------------- brkga ----
+
+add_library(brkga_decoders STATIC src/brkga/decoders.cc)
+target_link_libraries(brkga_decoders PUBLIC wsched_core absl::flags)
+
+if(WITH_BRKGA)
   if(APPLE)
     execute_process(
       COMMAND brew --prefix libomp
@@ -57,74 +111,22 @@ if(USE_BRKGA)
     endif()
   endif()
 
-  add_library(mtrand STATIC "./src/MTRand.cc")
-
-  find_package(OpenMP REQUIRED)
-  add_library(brkga STATIC "./src/brkga.cc" "./src/population.cc")
-  target_link_libraries(
-    brkga PUBLIC OpenMP::OpenMP_CXX absl::log absl::log_initialize
-                 nlohmann_json::nlohmann_json mtrand)
+  find_package(OpenMP)
 endif()
 
-include_directories("./include")
+if(WITH_BRKGA AND OpenMP_CXX_FOUND)
+  add_library(mtrand STATIC src/brkga/MTRand.cc)
+  target_include_directories(mtrand PUBLIC include)
 
-if(USE_VNS_MATH_SOLVER
-   OR USE_VRBSP_IP
-   OR USE_MDVRBSP_IP
-   OR USE_MDVRBSP_COL_GEN
-   OR USE_VRBSP_COL_GEN)
-  target_compile_definitions(basic PUBLIC USE_VRBSP_IP)
+  # brkga.cc instantiates BRKGA<Solution, MTRand>, whose fitness is
+  # Solution::decode, so the framework links the decoders.
+  add_library(brkga STATIC src/brkga/brkga.cc src/brkga/population.cc)
+  target_link_libraries(brkga PUBLIC OpenMP::OpenMP_CXX mtrand brkga_decoders)
 
-  find_package(GUROBI REQUIRED)
-  target_include_directories(basic PUBLIC "${GUROBI_INCLUDE_DIRS}")
-  target_link_libraries(basic ${GUROBI_CXX_LIBRARY} ${GUROBI_LIBRARY})
-  target_link_libraries(basic nlohmann_json::nlohmann_json absl::log
-                        absl::log_initialize absl::flags absl::flags_parse)
-else()
+  add_executable(brkga_decoder src/brkga_decoder.cc)
   target_link_libraries(
-    basic
-    nlohmann_json::nlohmann_json
-    absl::log
-    absl::flags
-    absl::flags_parse
-    absl::log_globals
-    absl::log_initialize)
-endif()
-
-if(USE_VNS_MATH_SOLVER)
-  target_compile_definitions(basic PUBLIC USE_VNS_MATH_SOLVER)
-  add_executable(vns_math_solver "./src/vns.cc")
-  target_link_libraries(vns_math_solver basic)
-elseif(USE_VNS_PURE)
-  target_compile_definitions(basic PUBLIC USE_VNS_PURE)
-  add_executable(vns_pure "./src/vns.cc")
-  target_link_libraries(vns_pure basic nlohmann_json::nlohmann_json)
-elseif(USE_VRBSP_IP)
-  target_compile_definitions(basic PUBLIC USE_VRBSP_IP)
-  add_executable(vrbsp_ip "./src/vrbsp.cc")
-  target_link_libraries(vrbsp_ip basic)
-elseif(USE_MDVRBSP_IP)
-  target_compile_definitions(basic PUBLIC USE_MDVRBSP_IP)
-  add_executable(mdvrbsp_ip "./src/mdvrbsp.cc")
-  target_link_libraries(mdvrbsp_ip basic)
-elseif(USE_VRBSP_COL_GEN)
-  target_compile_definitions(basic PUBLIC USE_VRBSP_IP)
-  add_executable(vrbsp_col_gen "./src/vrbsp_col_gen.cc")
-  target_link_libraries(vrbsp_col_gen basic)
-elseif(USE_MDVRBSP_COL_GEN)
-  target_compile_definitions(basic PUBLIC USE_MDVRBSP_COL_GEN)
-  add_executable(mdvrbsp_col_gen "./src/mdvrbsp_col_gen.cc")
-  target_link_libraries(mdvrbsp_col_gen basic nlohmann_json::nlohmann_json)
-elseif(USE_BRKGA)
-  target_compile_definitions(basic PUBLIC USE_BRKGA)
-
-  add_executable(brkga_decoder "./src/brkga_decoder.cc")
-  target_link_libraries(brkga_decoder brkga basic mtrand
-                        nlohmann_json::nlohmann_json ${OMP_LIBRARY})
-elseif(USE_BRKGA)
-  target_compile_definitions(basic PUBLIC USE_BRKGA)
-
-  add_executable(brkga_decoder "./src/brkga_decoder.cc")
-  target_link_libraries(brkga_decoder brkga basic mtrand
-                        nlohmann_json::nlohmann_json ${OMP_LIBRARY})
+    brkga_decoder brkga absl::flags_parse absl::log absl::log_initialize
+    absl::log_globals)
+elseif(WITH_BRKGA)
+  message(WARNING "OpenMP not found: skipping brkga_decoder.")
 endif()

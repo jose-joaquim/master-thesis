@@ -1,4 +1,4 @@
-#include "basic.h"
+#include "vns.h"
 #include <cstdio>
 #include <fstream>
 
@@ -8,7 +8,7 @@ inline double elapsed_time(hrc::time_point from) {
   return duration_cast<duration<double>>(hrc::now() - from).count();
 }
 
-vector<Solution> vns() {
+VnsResult vns(const LocalSearchFn &local_search) {
   const int MAX_TIME = 300;
   auto start = high_resolution_clock::now();
 
@@ -44,25 +44,15 @@ vector<Solution> vns() {
     }
   }
 
-#if defined(USE_VNS_PURE)
-  Solution best_multiple = multipleRepresentation(inc_20);
-  double of = optimal_partitioning_global(best_multiple);
-
-  inc = best_multiple.get_optimal_solution();
-  assert(approximatelyEqual(of, inc_20.throughput_));
-  auto math_sol = gurobi_sol(inc);
-
-#else
-  assert(false);
-#endif
-
-  return {start_sol, inc};
+  return {start_sol, inc_20};
 }
 
-int main(int argc, char **argv) {
+int vns_main(int argc, char **argv, const LocalSearchFn &local_search,
+             const FinalizeFn &finalize) {
   load_instance(argv[1]);
 
-  vector<Solution> ans = vns();
+  VnsResult result = vns(local_search);
+  vector<Solution> ans{result.initial, finalize(result)};
 
   for (int i = 0; const auto path : {argv[2], argv[3]}) {
     std::ofstream o(path);
