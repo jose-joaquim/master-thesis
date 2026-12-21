@@ -34,12 +34,19 @@ using ii = pair<int, int>;
 
 extern FILE *progress_file;
 
-extern const uint32_t seed;
+extern const uint32_t seed; // default seed for `gen`
 extern Instance instance;
 extern mt19937 gen;
 extern uniform_int_distribution<> dist;
 // overlappings[{channel, bandwidth}]: channels of that bandwidth overlapping it
 extern map<pair<int, int>, vector<int>> overlappings;
+
+// Re-seeds `gen` (and resets `dist`). Call before any randomized work; the
+// executables do this from --seed (see run_options.h).
+void set_seed(uint32_t);
+
+// The seed `gen` was last seeded with.
+uint32_t current_seed();
 
 struct Instance {
   int N = 0;
@@ -205,7 +212,12 @@ Solution reconstruct_sol(Solution &curr);
 
 Solution multipleRepresentation(Solution ret);
 
+// Moves every link to a random 20 MHz channel overlapping its current one.
+// This overload draws from `gen`; use the other one where `gen` must not be
+// touched (e.g. inside parallel BRKGA decodes). `random_below(n)` must
+// return an index in [0, n).
 Solution convertTo20MhzSol(Solution &);
+Solution convertTo20MhzSol(Solution &, const function<int(int)> &random_below);
 
 bool allChannels20MHz(const Solution &sol);
 

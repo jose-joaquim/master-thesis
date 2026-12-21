@@ -10,6 +10,7 @@
 
 #include "basic.h"
 #include "gurobi_c++.h"
+#include "run_options.h"
 
 using namespace std;
 
@@ -369,6 +370,7 @@ double run(char **argv, bool pair, const Solution &sol, bool fix) {
   try {
     auto start = high_resolution_clock::now();
     GRBEnv env;
+    env.set(GRB_IntParam_Seed, gurobi_seed());
     GRBModel *model = new GRBModel(env);
     GRBVar *I, *t;
     mt3 x, Iij, z;
@@ -477,7 +479,8 @@ double run(char **argv, bool pair, const Solution &sol, bool fix) {
 int main(int argc, char **argv) {
   absl::SetStderrThreshold(absl::LogSeverityAtLeast::kInfo);
   absl::InitializeLog();
-  load_instance(argv[1]);
+  vector<char *> args = parse_run_options(argc, argv);
+  load_instance(args[1]);
 
   auto start = high_resolution_clock::now();
   const Solution sol = CH_MDVRBSP();

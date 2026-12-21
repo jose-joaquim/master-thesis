@@ -1,5 +1,6 @@
 // Gurobi VRBSP integer program and the VNS local search built on it.
 #include "vrbsp_ip.h"
+#include "run_options.h"
 
 #include <algorithm>
 #include <cmath>
@@ -224,6 +225,7 @@ protected:
 
 Solution vrbsp(misi &connections_channels) {
   GRBEnv env;
+  env.set(GRB_IntParam_Seed, gurobi_seed());
   GRBModel *model = new GRBModel(env);
 
   GRBVar I[2048];

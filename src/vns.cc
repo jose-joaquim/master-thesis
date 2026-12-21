@@ -1,4 +1,5 @@
 #include "vns.h"
+#include "run_options.h"
 #include <cstdio>
 #include <fstream>
 
@@ -49,14 +50,16 @@ VnsResult vns(const LocalSearchFn &local_search) {
 
 int vns_main(int argc, char **argv, const LocalSearchFn &local_search,
              const FinalizeFn &finalize) {
-  load_instance(argv[1]);
+  vector<char *> args = parse_run_options(argc, argv);
+  load_instance(args[1]);
 
   VnsResult result = vns(local_search);
   vector<Solution> ans{result.initial, finalize(result)};
 
-  for (int i = 0; const auto path : {argv[2], argv[3]}) {
+  for (int i = 0; const auto path : {args[2], args[3]}) {
     std::ofstream o(path);
     json seila = json(ans[i++]);
+    seila["seed"] = current_seed();
     o << seila.dump(4);
     o.close();
   }

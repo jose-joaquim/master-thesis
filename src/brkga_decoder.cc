@@ -1,18 +1,22 @@
 #include "MTRand.h"
 #include "absl/flags/flag.h"
-#include "absl/flags/parse.h"
 #include "absl/log/globals.h"
 #include "absl/log/initialize.h"
 #include "absl/log/log.h"
 #include "basic.h"
 #include "brkga.h"
-#include <fstream>
+#include "brkga_decoders.h"
+#include "decoder_common.h"
+#include "run_options.h"
+#include <filesystem>
+#include <sstream>
 
 namespace fs = std::filesystem;
 
-int numberVariables;
-
-ABSL_FLAG(double, maximum_time, 0.0, "Maximum execution time (seconds).");
+ABSL_FLAG(double, maximum_time, 0.0,
+          "Wall-clock time limit in seconds (0 = no limit). A time limit makes "
+          "results depend on machine speed; use --max_gens for reproducible "
+          "experiments.");
 
 ABSL_FLAG(bool, first, false,
           "Whether this is the first run (controls one-time output "
@@ -30,238 +34,176 @@ ABSL_FLAG(unsigned, x_intvl, 100, "Exchange interval (generations).");
 ABSL_FLAG(unsigned, x_number, 2, "Number of individuals exchanged.");
 ABSL_FLAG(unsigned, max_gens, 1000, "Maximum number of generations.");
 
-// type 6: se true, aplica localSearchType6 nas pe elites a cada geracao
-// (alem da LS final na melhor solucao). Edite e recompile para alternar.
+// Kept so existing command lines keep working; no ported decoder uses it yet.
 ABSL_FLAG(bool, use_elite_ls, true,
-          "Type 6 only: apply localSearchType6 to elite individuals every "
-          "generation (in addition to the final LS on the best solution).");
+          "Currently unused (elite local search of m3sp's local-search "
+          "decoder).");
 
-int type;
-double maximumTime;
+namespace {
 
-bool first;
+struct OutputFiles {
+  FILE *solution;
+  FILE *objectives;
+  FILE *time;
+  FILE *population;
+  FILE *channels;
+};
 
-unsigned p;
-double pe;
-double pm;
-double rhoe;
-unsigned K;
-unsigned MAXT;
-unsigned X_INTVL;
-unsigned X_NUMBER;
-unsigned MAX_GENS;
-
-bool USE_ELITE_LS;
-
-void init(const std::string &instancePath, FILE **solutionFile,
-          FILE **objectivesFile, FILE **timeFile, FILE **populationFile,
-          FILE **channelsFile) {
-  LOG(INFO) << "Loading instance from " << instancePath;
-  load_instance(instancePath);
-
-  numberVariables = 2 * instance.N;
-
-  string outputDir;
-
-  ostringstream oss;
-  oss << (pe * 100);
-  string aux = oss.str();
-  if (type == 0)
-    outputDir = "../output/output_" + aux + '/' + to_string(instance.N);
-  else if (type == 1 || type == 4)
-    outputDir = "../output/output_dp_" + aux + '/' + to_string(instance.N);
-  else if (type == 3)
-    outputDir = "../output/output_random_dp_" + aux + '/' + to_string(instance.N);
-  else if (type == 5)
-    outputDir =
-        "../output/output_new_heuristic_2_" + aux + '/' + to_string(instance.N);
-  else if (type == 6)
-    outputDir =
-        "../output/output_local_search_" + aux + '/' + to_string(instance.N);
-
-  try {
-    if (fs::exists(outputDir) && first) {
-      fs::remove_all(outputDir);
-      first = false;
-    }
-  } catch (const fs::filesystem_error &e) {
-    LOG(FATAL) << "Error cleaning up output directories: " << e.what();
+FILE *open_for_append(const string &path) {
+  FILE *file = fopen(path.c_str(), "a");
+  if (file == nullptr) {
+    LOG(FATAL) << "cannot open " << path << " for writing";
   }
-
-  try {
-    fs::create_directories(outputDir);
-  } catch (const fs::filesystem_error &e) {
-    fprintf(stderr, "Error creating directory %s: %s\n", outputDir.c_str(),
-            e.what());
-    exit(1);
-  }
-
-  string solFile = outputDir + "/solution.txt";
-  *solutionFile = fopen(solFile.c_str(), "a");
-
-  string objFile = outputDir + "/objectives.txt";
-  *objectivesFile = fopen(objFile.c_str(), "a");
-
-  string tFile = outputDir + "/time.txt";
-  *timeFile = fopen(tFile.c_str(), "a");
-
-  string popFile = outputDir + "/population.txt";
-  *populationFile = fopen(popFile.c_str(), "a");
-
-  // Composicao de canais da solucao final: uma linha por instancia com
-  // "c20 c40 c80 c160".
-  string chanFile = outputDir + "/channels.txt";
-  *channelsFile = fopen(chanFile.c_str(), "a");
+  return file;
 }
+
+// ../output/output_[<decoder>_]<pe * 100>/<N>. The "mic" decoder keeps the
+// historical "output_" prefix; e.g. "dp" gives output_dp_5/<N> as before.
+string output_dir(const string &decoder, double pe) {
+  ostringstream pe_percent;
+  pe_percent << (pe * 100);
+
+  const string prefix =
+      decoder == "mic" ? "output_" : "output_" + decoder + "_";
+  return "../output/" + prefix + pe_percent.str() + '/' + to_string(instance.N);
+}
+
+OutputFiles open_outputs(const string &dir, bool first) {
+  try {
+    if (first && fs::exists(dir))
+      fs::remove_all(dir);
+    fs::create_directories(dir);
+  } catch (const fs::filesystem_error &e) {
+    LOG(FATAL) << "cannot prepare output directory " << dir << ": " << e.what();
+  }
+
+  return {open_for_append(dir + "/solution.txt"),
+          open_for_append(dir + "/objectives.txt"),
+          open_for_append(dir + "/time.txt"),
+          open_for_append(dir + "/population.txt"),
+          // One line per run: number of 20/40/80/160 MHz channels in the
+          // final solution.
+          open_for_append(dir + "/channels.txt")};
+}
+
+double seconds_since(steady_clock::time_point from) {
+  return duration<double>(steady_clock::now() - from).count();
+}
+
+} // namespace
 
 int main(int argc, char **argv) {
   absl::SetStderrThreshold(absl::LogSeverityAtLeast::kInfo);
   absl::InitializeLog();
-  auto args = absl::ParseCommandLine(argc, argv);
+  vector<char *> args = parse_run_options(argc, argv);
   if (args.size() != 2) {
-    fprintf(stderr, "usage: %s <instance.json> [flags]\n", argv[0]);
+    LOG(ERROR) << "usage: " << argv[0] << " <instance.json> [flags]";
     return 1;
   }
 
-  // type = absl::GetFlag(FLAGS_type);
-  maximumTime = absl::GetFlag(FLAGS_maximum_time);
+  const DecoderKind decoder_kind = absl::GetFlag(FLAGS_ACTIVE_DECODER);
+  const string decoder_name = AbslUnparseFlag(decoder_kind);
 
-  first = absl::GetFlag(FLAGS_first);
+  const uint32_t run_seed = absl::GetFlag(FLAGS_seed);
+  const double maximum_time = absl::GetFlag(FLAGS_maximum_time);
+  const unsigned p = absl::GetFlag(FLAGS_p);
+  const double pe = absl::GetFlag(FLAGS_pe);
+  const double pm = absl::GetFlag(FLAGS_pm);
+  const double rhoe = absl::GetFlag(FLAGS_rhoe);
+  const unsigned K = absl::GetFlag(FLAGS_k);
+  const unsigned MAXT = absl::GetFlag(FLAGS_maxt);
+  const unsigned X_INTVL = absl::GetFlag(FLAGS_x_intvl);
+  const unsigned X_NUMBER = absl::GetFlag(FLAGS_x_number);
+  const unsigned MAX_GENS = absl::GetFlag(FLAGS_max_gens);
 
-  p = absl::GetFlag(FLAGS_p);
-  pe = absl::GetFlag(FLAGS_pe);
-  pm = absl::GetFlag(FLAGS_pm);
-  rhoe = absl::GetFlag(FLAGS_rhoe);
-  K = absl::GetFlag(FLAGS_k);
-  MAXT = absl::GetFlag(FLAGS_maxt);
-  X_INTVL = absl::GetFlag(FLAGS_x_intvl);
-  X_NUMBER = absl::GetFlag(FLAGS_x_number);
-  MAX_GENS = absl::GetFlag(FLAGS_max_gens);
+  LOG(INFO) << "instance " << args[1] << ", decoder " << decoder_name
+            << ", seed " << run_seed;
+  load_instance(args[1]);
 
-  USE_ELITE_LS = absl::GetFlag(FLAGS_use_elite_ls);
+  const string dir = output_dir(decoder_name, pe);
+  OutputFiles out = open_outputs(dir, absl::GetFlag(FLAGS_first));
 
-  // So faz sentido para o type 6 (unico decoder com localSearchType6).
-  bool applyEliteLS = (type == 6) && USE_ELITE_LS;
-  FILE *solutionFile = nullptr, *objectivesFile = nullptr, *timeFile = nullptr,
-       *populationFile = nullptr, *channelsFile = nullptr;
-
-    init(args[1], &solutionFile, &objectivesFile, &timeFile, &populationFile,
-      &channelsFile);
-
-  // evaluations = 0;
-  const unsigned n = numberVariables;
+  // Two keys per link: k1 (insertion order) and k2 (bandwidth).
+  const unsigned n = 2 * instance.N;
   Solution decoder;
-  MTRand rng;
+
+  // The BRKGA RNG (population, crossover, mutants) and the decoder base seed
+  // both come from --seed. Seed the decoders before constructing BRKGA: the
+  // constructor already decodes the initial population.
+  MTRand rng(MTRand::uint32{run_seed});
+  seedDecoderRng(run_seed);
+
+  const auto start = steady_clock::now();
   BRKGA<Solution, MTRand> algorithm(n, p, pe, pm, rhoe, decoder, rng, K, MAXT);
-  double TempoExecTotal = 0.0, TempoFO_Star = 0.0, FO_Star = 1000000007,
-         FO_Min = -1000000007;
-  int bestGeneration = 0, minGeneration = 0;
-  int iterSemMelhora, iterMax = 10, quantIteracoes = 0, bestIteration = 0;
 
-  clock_t TempoFO_StarInic;
-
-  TempoFO_StarInic = clock();
-
-  bestGeneration = 0;
-  minGeneration = 0;
-
-  iterSemMelhora = 0;
-  iterMax = 1;
-
-  quantIteracoes = 0;
-  bestIteration = 0;
+  double best_fitness = algorithm.getBestFitness();
+  unsigned best_generation = 0;
+  double time_to_best = seconds_since(start);
 
   unsigned generation = 0;
-  const auto DURATION_LIMIT = std::chrono::minutes(5);
-  for (int i = 0; i < 1000; i++) {
-    LOG_IF(INFO, i % 50) << "AQUI";
-
+  while (generation < MAX_GENS &&
+         (maximum_time <= 0.0 || seconds_since(start) < maximum_time)) {
     algorithm.evolve();
+    ++generation;
 
-    if (populationFile != nullptr) {
-      for (unsigned k = 0; k < p; k++) {
-        // double val = -1.0 * algorithm.getPopulationFitness(0, k);
-        // fprintf(populationFile, "%lf ", val);
-      }
-      // fprintf(populationFile, "\n"); // Nova linha = Nova geração
-    }
-
-    if ((++generation) % X_INTVL == 0) {
+    if (generation % X_INTVL == 0)
       algorithm.exchangeElite(X_NUMBER);
+
+    if (algorithm.getBestFitness() < best_fitness) {
+      best_fitness = algorithm.getBestFitness();
+      best_generation = generation;
+      time_to_best = seconds_since(start);
     }
 
-    if (algorithm.getBestFitness() < FO_Star) {
-      TempoFO_Star = (((double)(clock() - TempoFO_StarInic)) / CLOCKS_PER_SEC);
-      FO_Star = algorithm.getBestFitness();
-      bestGeneration = generation;
-      bestIteration = quantIteracoes;
-    }
+    if (generation % 50 == 0)
+      LOG(INFO) << "generation " << generation << ", best throughput "
+                << -best_fitness;
   }
 
-  TempoExecTotal = (((double)(clock() - TempoFO_StarInic)) / CLOCKS_PER_SEC);
+  const double total_time = seconds_since(start);
+  const vector<double> &best = algorithm.getBestChromosome();
 
-  if (solutionFile != nullptr) {
-    vector<double> best = algorithm.getBestChromosome();
-    for (int i = 0; i < best.size(); i++)
-      fprintf(solutionFile, "%lf ", best[i]);
-    fprintf(solutionFile, "\n");
+  // Full precision, so the chromosome can be decoded again exactly (the
+  // decoder RNG is seeded from the chromosome's bytes).
+  for (double gene : best)
+    fprintf(out.solution, "%.17g ", gene);
+  fprintf(out.solution, "\n");
+
+  // instance seed throughput best_generation time_to_best(s) generations
+  fprintf(out.objectives, "%s %u %lf %u %lf %u\n", args[1], run_seed,
+          -best_fitness, best_generation, time_to_best, generation);
+
+  fprintf(out.time, "%lf\n", total_time);
+
+  if (decoder_kind == DecoderKind::kDp) {
+    // Re-seed exactly as Solution::decode does so the rebuilt solution
+    // matches the fitness the BRKGA recorded.
+    seedDecoderRngForChromosome(best);
+    Solution sol;
+    buildVRBSPSolution(best, build_permutation(best), nullopt, &sol);
+    if (!approximatelyEqual(-sol.throughput_, best_fitness))
+      LOG(WARNING) << "re-decoded best throughput " << sol.throughput_
+                   << " differs from BRKGA's " << -best_fitness;
+
+    map<int, long long> channel_count;
+    for (const TimeSlot &ts : sol.slots)
+      for (const Channel &ch : ts.channels)
+        if (!ch.connections.empty())
+          channel_count[ch.bandwidth]++;
+
+    fprintf(out.channels, "%lld %lld %lld %lld\n", channel_count[20],
+            channel_count[40], channel_count[80], channel_count[160]);
   } else {
-    cout << stderr << "solutionFile is null!" << endl;
-    exit(13);
+    LOG(WARNING) << "channels.txt is only written for --ACTIVE_DECODER=dp";
   }
 
-  // type 6 (Pacote 1): aplica a busca local SÓ na melhor solução, ao final.
-  // Aproveita esse decode da melhor solução para coletar a composição de canais
-  // (channels.txt). Para os demais tipos, decodifica a melhor uma vez só p/ os
-  // canais.
-  bool collectChannels, applyFinalLS;
-  long long count_improvements = 0;
-  map<int, long long> channelBandCount;
-  double finalFitness = algorithm.getBestFitness();
-  {
-    vector<double> bestChromo = algorithm.getBestChromosome();
-    collectChannels = true;
-    if (type == 6)
-      applyFinalLS = true;
-    double f = decoder.decode(bestChromo); // preenche channelBandCount
-    if (type == 6) {
-      finalFitness = f;
-      applyFinalLS = false;
-    }
-    collectChannels = false;
-  }
+  LOG(INFO) << "best throughput " << -best_fitness << " at generation "
+            << best_generation << " (" << time_to_best << " s), " << generation
+            << " generations in " << total_time << " s";
 
-  // if (objectivesFile != nullptr)
-  //   fprintf(objectivesFile, "%lf %lld %lld\n", -1.0 * finalFitness,
-  //   evaluations,
-  //           count_improvements);
-  // else {
-  //   cout << stderr << "objectivesFiles is null!" << endl;
-  //   exit(13);
-  // }
-
-  // Uma linha por instancia: contagem de canais de 20/40/80/160 MHz na solucao
-  // final.
-  if (channelsFile != nullptr) {
-    fprintf(channelsFile, "%lld %lld %lld %lld\n", channelBandCount[20],
-            channelBandCount[40], channelBandCount[80], channelBandCount[160]);
-  } else {
-    cout << stderr << "channelsFile is null!" << endl;
-    exit(13);
-  }
-
-  if (timeFile != nullptr)
-    fprintf(timeFile, "%lf\n", TempoExecTotal);
-  else {
-    cout << stderr << "timeFile is null!" << endl;
-    exit(13);
-  }
-
-  fclose(solutionFile);
-  fclose(objectivesFile);
-  fclose(timeFile);
-  fclose(populationFile);
-  fclose(channelsFile);
+  for (FILE *file :
+       {out.solution, out.objectives, out.time, out.population, out.channels})
+    fclose(file);
 
   return 0;
 }

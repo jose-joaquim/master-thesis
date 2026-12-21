@@ -1,6 +1,7 @@
 #include "basic.h"
 #include "gurobi_c++.h"
 #include "gurobi_c.h"
+#include "run_options.h"
 
 using namespace std;
 using mt3 = map<tuple<int, int, int>, GRBVar>;
@@ -65,17 +66,19 @@ void build_subproblem(GRBModel &model, mt3 &x, vector<GRBVar> &y,
 }
 
 int main(int argc, char *argv[]) {
-  load_instance(argv[1]);
+  vector<char *> args = parse_run_options(argc, argv);
+  load_instance(args[1]);
 
   try {
     GRBEnv env;
+    env.set(GRB_IntParam_Seed, gurobi_seed());
     GRBModel master(env);
 
     // L_0: |L| time-slots, cada um com os links alocados no canal de 160 MHz
     vector<GRBVar> vars;
     for (int l = 0; l < instance.N; ++l)
-      vars.emplace_back(
-          master.addVar(0.0, 1.0, 1.0, GRB_BINARY, "sol0_" + to_string(l)));
+      vars.emplace_back(master.addVar(0.0, GRB_INFINITY, 1.0, GRB_INTEGER,
+                                      "sol0_" + to_string(l)));
 
     // sum_{l \in L} \sum_{c \in C} \sum_{t \in instance.T} x_{l}^{ct} >= 1
     vector<GRBConstr> masterConstrs;
@@ -127,7 +130,7 @@ int main(int argc, char *argv[]) {
         if (y[l].get(GRB_DoubleAttr_X) > 0.5)
           col.addTerm(1.0, masterConstrs[l]);
 
-      vars.emplace_back(master.addVar(0.0, 1.0, 1.0, GRB_BINARY, col,
+      vars.emplace_back(master.addVar(0.0, GRB_INFINITY, 1.0, GRB_INTEGER, col,
                                       "slot" + to_string(loops)));
     }
 

@@ -1,6 +1,8 @@
 // BRKGA chromosome decoders and the Solution::decode dispatcher.
 #include "absl/flags/flag.h"
+#include "absl/log/log.h"
 #include "brkga_decoders.h"
+#include "decoder_common.h"
 
 #include <algorithm>
 #include <cmath>
@@ -13,7 +15,7 @@
 #include <set>
 #include <string>
 
-ABSL_FLAG(std::string, ACTIVE_DECODER, "mic",
+ABSL_FLAG(DecoderKind, ACTIVE_DECODER, DecoderKind::kMic,
           "Decoder used by Solution::decode: mic | dp | gcsid | gcsid_plus | "
           "gcsid_greedy | local_search");
 
@@ -28,7 +30,9 @@ int convertChromoBandwidth(double value) {
   return 160;
 }
 
-unordered_map<int, int> ub_channels = {{160, 2}, {80, 6}, {40, 12}, {20, 25}};
+// Read by every decoding thread: const, accessed with .at().
+const unordered_map<int, int> ub_channels = {
+    {160, 2}, {80, 6}, {40, 12}, {20, 25}};
 
 int insertFreeChannel(Solution &sol, int conn, int band,
                       vector<double> &variables) {
@@ -36,7 +40,8 @@ int insertFreeChannel(Solution &sol, int conn, int band,
   int largest_free_bw = 0;
   for (TimeSlot &ts : sol.slots) {
     int free_bw = 500 - ts.used_bw;
-    if (free_bw >= band && sol(0).ub_channels[band] + 1 < ub_channels[band]) {
+    if (free_bw >= band &&
+        sol(0).ub_channels[band] + 1 < ub_channels.at(band)) {
       Channel newChannel = Channel(band, {});
       newChannel = *insertInChannel(newChannel, conn, true);
       ts.channels.emplace_back(newChannel);
@@ -49,13 +54,13 @@ int insertFreeChannel(Solution &sol, int conn, int band,
       largest_free_bw = free_bw;
 
       if (largest_free_bw >= 80 &&
-          sol(0).ub_channels[band] + 1 < ub_channels[80])
+          sol(0).ub_channels[band] + 1 < ub_channels.at(80))
         alternative_bw = 80;
       else if (largest_free_bw >= 40 &&
-               sol(0).ub_channels[band] + 1 < ub_channels[40])
+               sol(0).ub_channels[band] + 1 < ub_channels.at(40))
         alternative_bw = 40;
       else if (largest_free_bw >= 20 &&
-               sol(0).ub_channels[band] + 1 < ub_channels[20])
+               sol(0).ub_channels[band] + 1 < ub_channels.at(20))
         alternative_bw = 20;
     }
   }
@@ -81,7 +86,8 @@ int insertFreeChannel(Solution &sol, int conn, int band,
       variables[(conn * 2) + 1] = (1.0 + 0.75) / 2.0;
       break;
     default:
-      exit(77);
+      LOG(FATAL) << "unexpected bandwidth " << alternative_bw << " for link "
+                 << conn;
     }
   }
 
@@ -130,14 +136,14 @@ void insertBestChannel(Solution &sol, int conn, int band,
       variables[(conn * 2) + 1] = (1.0 + 0.75) / 2.0;
       break;
     default:
-      exit(77);
+      LOG(FATAL) << "unexpected bandwidth " << seilaaaa.bandwidth
+                 << " for link " << conn;
     }
   }
 }
 
 double buildVRBSPSolution(vector<double> variables, vector<int> permutation,
-                          optional<string> out_file) {
-  // printf("start\n");
+                          optional<string> out_file, Solution *built) {
   int totalSpectrum = 500, used_bw = 0;
 
   // Channel c160(160, {}), c80(80, {}), c40(40, {}), c20(20, {});
@@ -167,7 +173,8 @@ double buildVRBSPSolution(vector<double> variables, vector<int> permutation,
   fix_channels(sol);
 
   label_channels(sol);
-  Solution seila = convertTo20MhzSol(sol);
+  Solution seila = convertTo20MhzSol(
+      sol, [](int n) { return (int)decoderRng().randInt(n - 1); });
   Solution best_multiple = multipleRepresentation(seila);
   double dp_of = optimal_partitioning_global(best_multiple, false);
   assert(approximatelyEqual(dp_of, sol.throughput_) ||
@@ -200,6 +207,9 @@ double buildVRBSPSolution(vector<double> variables, vector<int> permutation,
     o.close();
   }
 
+  if (built != nullptr)
+    *built = sol;
+
   return -1.0 * sol.throughput_;
 }
 
@@ -207,10 +217,8 @@ double buildVRBSPSolution(vector<double> variables, vector<int> permutation,
 // Shared helpers
 // =====================================================================
 
-// Rebuilds the insertion-order permutation from the odd/k1 genes of the
-// chromosome: (k1_0, k2_0, k1_1, k2_1, ...). Every decoder needs this,
-// only MIC/DP additionally read the k2 genes (bandwidth).
-static vector<int> build_permutation(const vector<double> &variables) {
+// Every decoder needs this; only MIC/DP additionally read the k2 genes.
+vector<int> build_permutation(const vector<double> &variables) {
   vector<pair<double, int>> ranking;
   for (int i = 0; i < (int)variables.size(); i += 2)
     ranking.emplace_back(variables[i], i);
@@ -281,8 +289,10 @@ double decoder_dp(const vector<double> &variables) {
 }
 
 // =====================================================================
-// GCSID family : k1 (order) only. Bandwidth is decided procedurally via
-// create/join/split comparison. k2 genes are unused, matching m3sp.
+// GCSID variants : k1 (order) only. Bandwidth is decided procedurally via
+// create/join/split comparison. GCSID and greedy GCSID are ported separately
+// (gcsid.cc, gcsid_greedy.cc); the variants left here use a single 500 MHz
+// pool instead of spectrum blocks.
 // =====================================================================
 
 enum class GcsidPlacement { None, Create, Join, Split };
@@ -388,25 +398,12 @@ static void insertInBestChannelGcsidImpl(Solution &sol, int idConnection,
 
 // Shuffle-and-alternate partition (classic GCSID / GCSID+).
 static void alternatePartition(vector<int> &ids, Channel &a, Channel &b) {
-  shuffle(ids.begin(), ids.end(), gen);
+  MTRand &rng = decoderRng();
+  for (int i = (int)ids.size() - 1; i > 0; --i)
+    swap(ids[i], ids[rng.randInt(i)]);
   for (int k = 0; k < (int)ids.size(); ++k) {
     Channel &dst = (k % 2 == 0) ? a : b;
     dst = *insertInChannel(dst, ids[k], true);
-  }
-}
-
-// Greedy partition: each existing member goes to whichever half gains more.
-static void greedyPartition(vector<int> &ids, Channel &a, Channel &b) {
-  shuffle(ids.begin(), ids.end(), gen);
-  for (int id : ids) {
-    optional<Channel> insA = insertInChannel(a, id, true);
-    optional<Channel> insB = insertInChannel(b, id, true);
-    double gainA = insA ? insA->throughput - a.throughput : -1e18;
-    double gainB = insB ? insB->throughput - b.throughput : -1e18;
-    if (gainA >= gainB)
-      a = *insA;
-    else
-      b = *insB;
   }
 }
 
@@ -423,18 +420,10 @@ static double runGcsidDecoder(const vector<double> &variables,
   return -1.0 * sol.throughput_;
 }
 
-double decoder_gcsid(const vector<double> &variables) {
-  return runGcsidDecoder(variables, alternatePartition);
-}
-
 // GCSID+ is algorithmically identical to GCSID (the "+" in m3sp is only an
 // incremental-bookkeeping optimization for speed, not a different result).
 double decoder_gcsid_plus(const vector<double> &variables) {
   return runGcsidDecoder(variables, alternatePartition);
-}
-
-double decoder_gcsid_greedy(const vector<double> &variables) {
-  return runGcsidDecoder(variables, greedyPartition);
 }
 
 // =====================================================================
@@ -507,8 +496,8 @@ double decoder_local_search(const vector<double> &variables) {
   TimeSlot init(vector<Channel>{});
   Solution sol(vector<TimeSlot>{init});
 
-  // Same construction as decoder_gcsid: k1 only, bandwidth decided
-  // internally via create/join/split comparison.
+  // Same construction as the older flat-pool GCSID variants above: k1 only,
+  // bandwidth decided internally via create/join/split comparison.
   for (int idx : permutation)
     insertInBestChannelGcsidImpl(sol, idx / 2, alternatePartition);
 
@@ -518,15 +507,51 @@ double decoder_local_search(const vector<double> &variables) {
   return -1.0 * sol.throughput_;
 }
 
-unordered_map<string, function<double(const vector<double> &)>>
-    algorithm_mapping = {{"mic", decoder_mic},
-                         {"dp", decoder_dp},
-                         {"gcsid", decoder_gcsid},
-                         {"gcsid_plus", decoder_gcsid_plus},
-                         {"gcsid_greedy", decoder_gcsid_greedy},
-                         {"local_search", decoder_local_search}};
+// The one place that ties each decoder to its flag name and function.
+namespace {
+struct DecoderEntry {
+  DecoderKind kind;
+  const char *name;
+  double (*decode)(const vector<double> &);
+};
+
+const DecoderEntry kDecoders[] = {
+    {DecoderKind::kMic, "mic", decoder_mic},
+    {DecoderKind::kDp, "dp", decoder_dp},
+    {DecoderKind::kGcsid, "gcsid", decoder_gcsid},
+    {DecoderKind::kGcsidPlus, "gcsid_plus", decoder_gcsid_plus},
+    {DecoderKind::kGcsidGreedy, "gcsid_greedy", decoder_gcsid_greedy},
+    {DecoderKind::kLocalSearch, "local_search", decoder_local_search},
+};
+
+const DecoderEntry &entry(DecoderKind kind) {
+  for (const DecoderEntry &e : kDecoders)
+    if (e.kind == kind)
+      return e;
+  LOG(FATAL) << "no decoder registered for DecoderKind "
+             << static_cast<int>(kind);
+}
+} // namespace
+
+bool AbslParseFlag(absl::string_view text, DecoderKind *decoder,
+                   std::string *error) {
+  for (const DecoderEntry &e : kDecoders)
+    if (text == e.name) {
+      *decoder = e.kind;
+      return true;
+    }
+
+  *error = "unknown decoder; expected one of:";
+  for (const DecoderEntry &e : kDecoders)
+    *error += string(" ") + e.name;
+  return false;
+}
+
+std::string AbslUnparseFlag(DecoderKind decoder) { return entry(decoder).name; }
 
 double Solution::decode(std::vector<double> variables) const {
-  std::string decoder_flag = absl::GetFlag(FLAGS_ACTIVE_DECODER);
-  return algorithm_mapping.at(decoder_flag)(variables);
+  // Must come before any decoder draws a random number.
+  seedDecoderRngForChromosome(variables);
+
+  return entry(absl::GetFlag(FLAGS_ACTIVE_DECODER)).decode(variables);
 }

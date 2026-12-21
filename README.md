@@ -26,6 +26,16 @@ differently per executable.
 | `brkga_decoders` | `src/brkga/decoders.cc` | BRKGA decoders, selected at run time with `--ACTIVE_DECODER`    |
 | `brkga`          | `src/brkga/`            | BRKGA framework (OpenMP)                                        |
 
+## Reproducibility
+
+Every executable accepts `--seed=<n>` (default 77). It seeds every random
+number generator in the run: the heuristics' `gen`, and also the BRKGA
+population and decoder RNGs in `brkga_decoder` and Gurobi's `Seed` parameter
+in the Gurobi executables. BRKGA decoders draw from a per-thread generator
+re-seeded from each chromosome, so with the same seed, parameters and binary,
+results do not depend on the number of threads. VNS stops on wall-clock time,
+so its runs are only reproducible up to where the time limit cuts them.
+
 ## Inputs
 
 Solver inputs are JSON files (for example,

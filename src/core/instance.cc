@@ -20,6 +20,18 @@ Instance instance;
 
 mt19937 gen{seed};
 uniform_int_distribution<> dist{0, MAX_CONN};
+
+namespace {
+uint32_t seeded_with = seed;
+} // namespace
+
+void set_seed(uint32_t s) {
+  seeded_with = s;
+  gen.seed(s);
+  dist.reset();
+}
+
+uint32_t current_seed() { return seeded_with; }
 map<pair<int, int>, vector<int>> overlappings;
 
 void load_instance(const string &path) {

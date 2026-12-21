@@ -54,14 +54,16 @@ add_library(
 target_include_directories(wsched_core PUBLIC include)
 target_link_libraries(wsched_core PUBLIC nlohmann_json::nlohmann_json)
 
+# --seed and flag parsing, shared by every executable.
+add_library(run_options STATIC src/run_options.cc)
+target_link_libraries(run_options PUBLIC wsched_core absl::flags
+                                         absl::flags_parse)
+
 add_library(vns STATIC src/vns.cc)
-target_link_libraries(vns PUBLIC wsched_core)
+target_link_libraries(vns PUBLIC wsched_core run_options)
 
 add_executable(vns_pure src/vns_pure.cc)
 target_link_libraries(vns_pure vns)
-
-add_executable(vrbsp_col_gen src/vrbsp_col_gen.cc)
-target_link_libraries(vrbsp_col_gen wsched_core)
 
 # -------------------------------------------------------------- gurobi ----
 
@@ -76,7 +78,7 @@ if(WITH_GUROBI AND GUROBI_FOUND)
                                          ${GUROBI_LIBRARY})
 
   add_library(vrbsp_model STATIC src/ip/vrbsp_model.cc)
-  target_link_libraries(vrbsp_model PUBLIC wsched_core gurobi)
+  target_link_libraries(vrbsp_model PUBLIC wsched_core gurobi run_options)
 
   add_executable(vrbsp_ip src/vrbsp.cc)
   target_link_libraries(vrbsp_ip vrbsp_model)
@@ -85,11 +87,11 @@ if(WITH_GUROBI AND GUROBI_FOUND)
   target_link_libraries(vns_math_solver vns vrbsp_model)
 
   add_executable(mdvrbsp_ip src/mdvrbsp.cc)
-  target_link_libraries(mdvrbsp_ip wsched_core gurobi absl::log
+  target_link_libraries(mdvrbsp_ip wsched_core gurobi run_options absl::log
                         absl::log_initialize absl::log_globals)
 
   add_executable(mdvrbsp_col_gen src/mdvrbsp_col_gen.cc)
-  target_link_libraries(mdvrbsp_col_gen wsched_core gurobi)
+  target_link_libraries(mdvrbsp_col_gen wsched_core gurobi run_options)
 elseif(WITH_GUROBI)
   message(WARNING "Gurobi not found: skipping vrbsp_ip, vns_math_solver, "
                   "mdvrbsp_ip and mdvrbsp_col_gen (set GUROBI_HOME).")
@@ -97,8 +99,13 @@ endif()
 
 # --------------------------------------------------------------- brkga ----
 
-add_library(brkga_decoders STATIC src/brkga/decoders.cc)
-target_link_libraries(brkga_decoders PUBLIC wsched_core absl::flags)
+add_library(mtrand STATIC src/brkga/MTRand.cc)
+target_include_directories(mtrand PUBLIC include)
+
+add_library(brkga_decoders STATIC src/brkga/decoders.cc src/brkga/decoder_rng.cc
+                                  src/brkga/gcsid.cc src/brkga/gcsid_greedy.cc)
+target_link_libraries(brkga_decoders PUBLIC wsched_core mtrand absl::flags
+                                            absl::log absl::strings)
 
 if(WITH_BRKGA)
   if(APPLE)
@@ -115,9 +122,6 @@ if(WITH_BRKGA)
 endif()
 
 if(WITH_BRKGA AND OpenMP_CXX_FOUND)
-  add_library(mtrand STATIC src/brkga/MTRand.cc)
-  target_include_directories(mtrand PUBLIC include)
-
   # brkga.cc instantiates BRKGA<Solution, MTRand>, whose fitness is
   # Solution::decode, so the framework links the decoders.
   add_library(brkga STATIC src/brkga/brkga.cc src/brkga/population.cc)
@@ -125,7 +129,7 @@ if(WITH_BRKGA AND OpenMP_CXX_FOUND)
 
   add_executable(brkga_decoder src/brkga_decoder.cc)
   target_link_libraries(
-    brkga_decoder brkga absl::flags_parse absl::log absl::log_initialize
+    brkga_decoder brkga run_options absl::log absl::log_initialize
     absl::log_globals)
 elseif(WITH_BRKGA)
   message(WARNING "OpenMP not found: skipping brkga_decoder.")

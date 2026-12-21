@@ -224,6 +224,12 @@ void label_channels(Solution &sol) {
 }
 
 Solution convertTo20MhzSol(Solution &exps) {
+  std::uniform_int_distribution<int> distribution(0, 45);
+  return convertTo20MhzSol(exps, [&](int n) { return distribution(gen) % n; });
+}
+
+Solution convertTo20MhzSol(Solution &exps,
+                           const function<int(int)> &random_below) {
   TimeSlot init(vector<Channel>{});
   Solution ret(vector<TimeSlot>{init});
   for (int i = 0; i < 25; ++i) {
@@ -233,11 +239,10 @@ Solution convertTo20MhzSol(Solution &exps) {
     ret(0).channels.push_back(ch);
   }
 
-  std::uniform_int_distribution<int> distribution(0, 45);
   for (const Channel &ch : exps(0).channels) {
-    vector<int> overlapping_20 = overlappings[{ch.ix, 20}];
+    const vector<int> &overlapping_20 = overlappings.at({ch.ix, 20});
     for (const Connection &conn : ch.connections) {
-      int random_ch = distribution(gen) % overlapping_20.size();
+      int random_ch = random_below(overlapping_20.size());
       ret(0, overlapping_20[random_ch]).connections.push_back(conn);
     }
   }

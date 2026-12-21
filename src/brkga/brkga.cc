@@ -156,9 +156,10 @@ inline void BRKGA<Decoder, RNG>::initialize(const unsigned i) {
 #pragma omp parallel for num_threads(MAX_THREADS)
 #endif
   for (int j = 0; j < int(p); ++j) {
-    ++evaluations;
     current[i]->setFitness(j, refDecoder.decode((*current[i])(j)));
   }
+
+  evaluations += int(p);
 
   // Sort:
   current[i]->sortFitness();
@@ -220,9 +221,10 @@ inline void BRKGA<Decoder, RNG>::evolution(Population &curr, Population &next) {
 #pragma omp parallel for num_threads(MAX_THREADS)
 #endif
   for (int i = int(pe); i < int(p); ++i) {
-    ++evaluations;
     next.setFitness(i, refDecoder.decode(next.population[i]));
   }
+
+  evaluations += int(p - pe);
 
   // Now we must sort 'current' by fitness, since things might have changed:
   //	exit(44);
