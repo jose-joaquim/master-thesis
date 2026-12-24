@@ -67,6 +67,11 @@
       "targets": ["mdvrbsp_col_gen"]
     },
     {
+      "name": "mdvrbsp-col-gen-brkga-debug",
+      "configurePreset": "debug",
+      "targets": ["mdvrbsp_col_gen_brkga"]
+    },
+    {
       "name": "brkga",
       "configurePreset": "debug",
       "targets": ["brkga_decoder"]

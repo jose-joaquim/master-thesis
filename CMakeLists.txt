@@ -10,6 +10,9 @@ project(WirelessScheduling)
 #   vrbsp_model     Gurobi VRBSP model                  (needs WITH_GUROBI)
 #   brkga_decoders  BRKGA chromosome decoders
 #   brkga           BRKGA framework (OpenMP)            (needs WITH_BRKGA)
+#   col_gen         column-generation master loop       (needs WITH_GUROBI)
+#   pricing_decoder decoder of the column-generation pricing problem
+#   brkga_pricing   BRKGA pricing for column generation (needs WITH_BRKGA)
 #   vns             VNS loop shared by both VNS executables
 option(WITH_GUROBI "Build the executables that need Gurobi" ON)
 option(WITH_BRKGA "Build the BRKGA executable (needs OpenMP)" ON)
@@ -90,8 +93,12 @@ if(WITH_GUROBI AND GUROBI_FOUND)
   target_link_libraries(mdvrbsp_ip wsched_core gurobi run_options absl::log
                         absl::log_initialize absl::log_globals)
 
+  # Column-generation master loop, shared by the exact and BRKGA pricings.
+  add_library(col_gen STATIC src/colgen/master.cc)
+  target_link_libraries(col_gen PUBLIC wsched_core gurobi)
+
   add_executable(mdvrbsp_col_gen src/mdvrbsp_col_gen.cc)
-  target_link_libraries(mdvrbsp_col_gen wsched_core gurobi run_options)
+  target_link_libraries(mdvrbsp_col_gen col_gen run_options)
 elseif(WITH_GUROBI)
   message(WARNING "Gurobi not found: skipping vrbsp_ip, vns_math_solver, "
                   "mdvrbsp_ip and mdvrbsp_col_gen (set GUROBI_HOME).")
@@ -106,6 +113,10 @@ add_library(brkga_decoders STATIC src/brkga/decoders.cc src/brkga/decoder_rng.cc
                                   src/brkga/gcsid.cc src/brkga/gcsid_greedy.cc)
 target_link_libraries(brkga_decoders PUBLIC wsched_core mtrand absl::flags
                                             absl::log absl::strings)
+
+# Decoder of the column-generation pricing problem.
+add_library(pricing_decoder STATIC src/colgen/pricing_decoder.cc)
+target_link_libraries(pricing_decoder PUBLIC wsched_core)
 
 if(WITH_BRKGA)
   if(APPLE)
@@ -122,15 +133,27 @@ if(WITH_BRKGA)
 endif()
 
 if(WITH_BRKGA AND OpenMP_CXX_FOUND)
-  # brkga.cc instantiates BRKGA<Solution, MTRand>, whose fitness is
-  # Solution::decode, so the framework links the decoders.
+  # brkga.cc instantiates BRKGA<Solution, MTRand> (fitness Solution::decode)
+  # and BRKGA<PricingDecoder, MTRand>, so the framework links both decoders.
   add_library(brkga STATIC src/brkga/brkga.cc src/brkga/population.cc)
-  target_link_libraries(brkga PUBLIC OpenMP::OpenMP_CXX mtrand brkga_decoders)
+  target_link_libraries(brkga PUBLIC OpenMP::OpenMP_CXX mtrand brkga_decoders
+                                     pricing_decoder)
 
   add_executable(brkga_decoder src/brkga_decoder.cc)
   target_link_libraries(
     brkga_decoder brkga run_options absl::log absl::log_initialize
     absl::log_globals)
+
+  # Heuristic pricing: runs BRKGA<PricingDecoder, MTRand>.
+  add_library(brkga_pricing STATIC src/colgen/brkga_pricing.cc)
+  target_link_libraries(brkga_pricing PUBLIC brkga)
+
+  if(TARGET col_gen)
+    add_executable(mdvrbsp_col_gen_brkga src/mdvrbsp_col_gen_brkga.cc)
+    target_link_libraries(mdvrbsp_col_gen_brkga col_gen brkga_pricing
+                          run_options absl::flags)
+  endif()
 elseif(WITH_BRKGA)
-  message(WARNING "OpenMP not found: skipping brkga_decoder.")
+  message(WARNING "OpenMP not found: skipping brkga_decoder and "
+                  "mdvrbsp_col_gen_brkga.")
 endif()

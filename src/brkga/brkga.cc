@@ -1,5 +1,6 @@
 #include "brkga.h"
 #include "basic.h"
+#include "pricing_decoder.h"
 
 int evaluations = 0;
 
@@ -269,3 +270,4 @@ unsigned BRKGA<Decoder, RNG>::getMAX_THREADS() const {
 }
 
 template class BRKGA<Solution, MTRand>;
+template class BRKGA<PricingDecoder, MTRand>;
