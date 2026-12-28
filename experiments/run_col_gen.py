@@ -23,7 +23,8 @@ PROGRAMS = {  # algorithm -> (binary, objective file it writes)
     "brkga": ("mdvrbsp_col_gen_brkga", "brkga_obj"),
 }
 FIELDS = ["algorithm", "instance", "set", "n_links", "seed", "status",
-          "objective", "lp_bound", "iterations", "columns_added", "wall_time_s"]
+          "colgen_status", "master_status", "objective", "lp_bound",
+          "iterations", "columns_added", "wall_time_s"]
 
 
 def parse_args():
@@ -36,7 +37,13 @@ def parse_args():
     p.add_argument("--seeds", nargs="+", type=int, default=[1])
     p.add_argument("--brkga-args", action="append", default=[], metavar="FLAG",
                    help="extra BRKGA flag, e.g. --brkga-args=--pricing_threads=4")
-    p.add_argument("--timeout", type=float, default=3600, help="seconds per run")
+    p.add_argument("--time-limit", type=float,
+                   help="--time_limit of both programs: seconds for the pricing loop")
+    p.add_argument("--final-time-limit", type=float,
+                   help="--final_time_limit of both programs: seconds for the final master")
+    p.add_argument("--timeout", type=float, default=3600,
+                   help="seconds per run before the process is killed; keep it above "
+                        "--time-limit + --final-time-limit")
     p.add_argument("--out-dir", type=Path, default=REPO / "results" / "col_gen")
     return p.parse_args()
 
@@ -77,10 +84,17 @@ def run(algorithm, instance, seed, extra, run_dir, timeout):
     elif status == "ok":
         status = "error"
 
+    colgen = re.findall(r"column generation status: (\S+)", out)
+    master = re.findall(r"final master status: (\S+)", out)
     relax = re.findall(r"relaxed master solved! objective: (\S+)", out)
     added = re.findall(r"added (\d+) column\(s\)", out)
     return {
         "status": status,
+        # exact pricing could not repair a slot that only passed Gurobi's
+        # tolerances, so "converged" is not proven
+        "colgen_status": ("unproven" if "column check: unrepairable" in out
+                          else colgen[-1] if colgen else None),
+        "master_status": master[-1] if master else None,
         "objective": objective,
         "lp_bound": float(relax[-1]) if relax else None,
         "iterations": len(relax),
@@ -92,6 +106,11 @@ def run(algorithm, instance, seed, extra, run_dir, timeout):
 def main():
     args = parse_args()
     build()
+    limits = []
+    if args.time_limit is not None:
+        limits.append(f"--time_limit={args.time_limit}")
+    if args.final_time_limit is not None:
+        limits.append(f"--final_time_limit={args.final_time_limit}")
 
     instances = sorted(
         path
@@ -113,8 +132,9 @@ def main():
             set_name = instance.parent.parent.name
             n_links = int(instance.parent.name.removeprefix("U_"))
             # exact pricing is deterministic: one run with the first seed
-            for algorithm, seeds, extra in [("exact", args.seeds[:1], []),
-                                            ("brkga", args.seeds, args.brkga_args)]:
+            for algorithm, seeds, extra in [("exact", args.seeds[:1], limits),
+                                            ("brkga", args.seeds,
+                                             limits + args.brkga_args)]:
                 for seed in seeds:
                     run_dir = (args.out_dir / "runs" / algorithm /
                                f"{set_name}_{instance.stem}_seed{seed}")

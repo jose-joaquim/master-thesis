@@ -90,15 +90,18 @@ if(WITH_GUROBI AND GUROBI_FOUND)
   target_link_libraries(vns_math_solver vns vrbsp_model)
 
   add_executable(mdvrbsp_ip src/mdvrbsp.cc)
-  target_link_libraries(mdvrbsp_ip wsched_core gurobi run_options absl::log
+  target_link_libraries(mdvrbsp_ip wsched_core gurobi pricing_decoder
+                        run_options absl::flags absl::log
                         absl::log_initialize absl::log_globals)
 
   # Column-generation master loop, shared by the exact and BRKGA pricings.
   add_library(col_gen STATIC src/colgen/master.cc)
-  target_link_libraries(col_gen PUBLIC wsched_core gurobi)
+  target_link_libraries(col_gen PUBLIC wsched_core gurobi absl::flags
+                                        absl::log)
 
   add_executable(mdvrbsp_col_gen src/mdvrbsp_col_gen.cc)
-  target_link_libraries(mdvrbsp_col_gen col_gen run_options)
+  target_link_libraries(mdvrbsp_col_gen col_gen pricing_decoder
+                        run_options)
 elseif(WITH_GUROBI)
   message(WARNING "Gurobi not found: skipping vrbsp_ip, vns_math_solver, "
                   "mdvrbsp_ip and mdvrbsp_col_gen (set GUROBI_HOME).")

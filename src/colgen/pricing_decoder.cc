@@ -5,15 +5,26 @@
 
 using namespace std;
 
-namespace {
-
-// Mirrors the exact model's SINR constraint:
-//   AFF[i][i] / B[i][b(c)] - NOI >= sum_{u on overlapping c'} AFF[u][i]
-double sinrSlack(int i, int c) {
+double interference_budget(int i, int c) {
   return instance.AFF[i][i] / instance.B[i][cToBIdx(c)] - instance.NOI;
 }
 
-} // namespace
+vector<int> sinr_violations(const vector<int> &channel_of) {
+  vector<int> violating;
+  for (int i = 0; i < instance.N; ++i) {
+    const int c = channel_of[i];
+    if (c < 0)
+      continue;
+
+    double recv = 0.0;
+    for (int u = 0; u < instance.N; ++u)
+      if (u != i && channel_of[u] >= 0 && instance.overlap[c][channel_of[u]])
+        recv += instance.AFF[u][i];
+    if (interference_budget(i, c) < recv)
+      violating.push_back(i);
+  }
+  return violating;
+}
 
 PricingDecoder::PricingDecoder(const vector<double> &pi) : pi_(pi) {}
 
@@ -40,19 +51,17 @@ PricingSlot decode_pricing_slot(const vector<double> &keys,
       if (!canTransmitUsingChannel(i, c))
         continue;
 
-      // interference i would receive, and check i itself
       double recv = 0.0;
       for (int u : on)
         if (instance.overlap[c][ch[u]])
           recv += instance.AFF[u][i];
-      if (sinrSlack(i, c) < recv)
+      if (interference_budget(i, c) < recv)
         continue;
 
-      // would i break any scheduled link?
       bool ok = true;
       for (int u : on)
         if (instance.overlap[ch[u]][c] &&
-            sinrSlack(u, ch[u]) < interf[u] + instance.AFF[i][u]) {
+            interference_budget(u, ch[u]) < interf[u] + instance.AFF[i][u]) {
           ok = false;
           break;
         }

@@ -135,21 +135,11 @@ void Instance::initialize_derived_data() {
     }
 
   B.assign(N, vector<double>(BAND));
-  BM.assign(N, 100.0);
-  auto necessary_bw = [&](double rate) {
-    for (int b = 0; b < BAND; ++b)
-      if (definitelyGreaterThan(DR[M - 1][b], rate))
-        return b;
-    return -1;
-  };
+  BM.assign(N, 0.0);
   for (int i = 0; i < N; ++i) {
-    for (int k = 0; k < N; ++k) {
-      if (i == k)
-        continue;
-      BM[i] += AFF[k][i];
-      if (necessary_bw(GMM[k]) >= necessary_bw(GMM[i]))
+    for (int k = 0; k < N; ++k)
+      if (k != i)
         BM[i] += AFF[k][i] + 0.0005;
-    }
     for (int b = 0; b < BAND; ++b) {
       int mcs = 0;
       while (mcs < M && definitelyGreaterThan(GMM[i], DR[mcs][b]))

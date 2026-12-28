@@ -1,0 +1,322 @@
+% Column generation for WLS-BD (MD-VRBSP in the code): master problem, exact
+% pricing and BRKGA pricing, as implemented in src/colgen/ and
+% src/mdvrbsp_col_gen*.cc.  Build: latexmk -pdf column_generation.tex
+\documentclass[11pt]{article}
+
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage[ruled,vlined,linesnumbered]{algorithm2e}
+\usepackage{booktabs}
+\usepackage{hyperref}
+
+\newtheorem{remark}{Remark}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{Column Generation for WLS-BD:\\ Master Problem, Exact Pricing and BRKGA Pricing}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Notation}
+
+Let $L = \{1, \dots, n\}$ be the set of links, where link $i$ connects sender
+$s_i$ to receiver $r_i$, and let $C$ be the set of channels, each with a
+bandwidth $B^c \in B = \{20, 40, 80, 160\}$~MHz.
+$O^c \subseteq C$ is the set of channels that overlap $c$ (including $c$).
+All senders transmit with power $P$, $N$ is the ambient noise, $\alpha$ the
+path-loss exponent and $d_{ui}$ the distance from $s_u$ to $r_i$.
+We write $a_{ui} = P/(d_{ui})^{\alpha}$ for the power of $s_u$ received at
+$r_i$ (\code{instance.AFF[u][i]}); $a_{ii}$ is the signal of link $i$.
+
+Link $i$ has a minimum data rate $r_i^{min}$.
+On a channel of bandwidth $b$ it needs the SINR threshold
+$\beta_i^{b} = \beta_{m^*}^{b}$ of the lowest MCS
+$m^* = \min\{m \in M : \bar r_m^b \ge r_i^{min}\}$ (\code{instance.B[i][b]}).
+Since WLS-BD gives no reward for rates above $r_i^{min}$, the MCS is not a
+decision variable.
+Let $C_i = \{c \in C : \bar r_{11}^{B^c} \ge r_i^{min}\}$ be the channels on
+which link $i$ can reach its rate at all
+(\code{canTransmitUsingChannel}).
+
+\paragraph{Interference budget.}
+Link $i$ on channel $c$ is SINR-feasible when
+\[
+  \frac{a_{ii}}{I_i + N} \ge \beta_i^{B^c}
+  \iff
+  I_i \le \Gamma_i^c := \frac{a_{ii}}{\beta_i^{B^c}} - N ,
+  \qquad
+  I_i = \sum_{\substack{u \ne i \text{ in the slot}\\ c_u \in O^c}} a_{ui},
+\]
+where $c_u$ is the channel of link $u$.
+$\Gamma_i^c$ is the \emph{interference budget} of $i$ on $c$
+(\code{interference\_budget(i, c)}).
+
+\paragraph{Columns.}
+A \emph{column} (or \emph{slot}) is a set $S \subseteq L$ together with a
+channel $c_i \in C_i$ for each $i \in S$ such that every $i \in S$ satisfies
+$I_i \le \Gamma_i^{c_i}$.
+Let $\mathcal{K}$ be the set of all columns and $e_{ik} = 1$ if link $i$
+belongs to column $k$, $0$ otherwise.
+WLS-BD asks for the minimum number of columns that cover $L$.
+
+\section{Master problem}
+
+\subsection{Integer master}
+With one integer variable $\lambda_k$ per column,
+\begin{align}
+  \text{[IMP]:}\quad \min\ & \sum_{k \in \mathcal{K}} \lambda_k \label{eq:imp-obj}\\
+  \text{s.t.}\ & \sum_{k \in \mathcal{K}} e_{ik}\, \lambda_k \ge 1,
+      && \forall i \in L, \label{eq:imp-cover}\\
+  & \lambda_k \in \mathbb{Z}_{\ge 0}, && \forall k \in \mathcal{K}. \nonumber
+\end{align}
+Constraints~\eqref{eq:imp-cover} cover each link at least once.
+Covering instead of partitioning ($= 1$) loses nothing: if a link is covered
+twice, removing it from one of the columns keeps that column feasible, since
+removing a link only lowers the interference of the others.
+
+\subsection{Restricted master and its LP relaxation}
+Column generation works on a subset $\mathcal{K}' \subseteq \mathcal{K}$.
+The restricted master RMP is IMP over $\mathcal{K}'$. Its LP relaxation
+(\code{master.relax()} in \code{src/colgen/master.cc}) is
+\begin{align}
+  \text{[LRMP]:}\quad \min\ & \sum_{k \in \mathcal{K}'} \lambda_k \nonumber\\
+  \text{s.t.}\ & \sum_{k \in \mathcal{K}'} e_{ik}\, \lambda_k \ge 1
+      && \forall i \in L \quad (\pi_i \ge 0), \nonumber\\
+  & \lambda_k \ge 0 && \forall k \in \mathcal{K}'. \nonumber
+\end{align}
+Let $\pi_i \ge 0$ be the optimal dual of the covering constraint of link $i$.
+The reduced cost of a column $k$ is
+\[
+  \bar c_k = 1 - \sum_{i \in L} e_{ik}\, \pi_i ,
+\]
+so a column improves LRMP exactly when $\sum_{i \in S_k} \pi_i > 1$.
+
+\paragraph{Initial columns.}
+$\mathcal{K}'$ starts with the $n$ singleton columns $\{i\}$, $i \in L$
+(variables \code{sol0\_i}). A link alone in a slot suffers no interference,
+so each singleton is feasible on some channel. LRMP is therefore always
+feasible, with initial value $n$.
+
+\section{Pricing problem}
+
+The pricing problem finds a column of minimum reduced cost:
+\[
+  \text{[PP]:}\quad z^*(\pi) = \max_{k \in \mathcal{K}} \sum_{i \in S_k} \pi_i .
+\]
+If $z^*(\pi) \le 1$, no column has negative reduced cost and the LRMP value is
+the optimum of the LP relaxation of IMP over all of $\mathcal{K}$.
+
+\subsection{MILP formulation (exact pricing)}
+\label{sec:pp-milp}
+
+The exact pricing (\code{build\_subproblem} in \code{src/mdvrbsp\_col\_gen.cc})
+uses binaries $y_i$ (link $i$ is in the slot) and $x_i^c$, $c \in C_i$ (link
+$i$ is on channel $c$):
+\begin{align}
+  \text{[PP-MILP]:}\quad \max\ & \sum_{i \in L} \pi_i\, y_i \label{eq:pp-obj}\\
+  \text{s.t.}\ & \sum_{c \in C_i} x_i^c = y_i,
+      && \forall i \in L, \label{eq:pp-assign}\\
+  & \Gamma_i^c\, x_i^c \;\ge\;
+      \sum_{u \in L \setminus \{i\}} \ \sum_{\bar c \in O^c \cap C_u} a_{ui}\, x_u^{\bar c}
+      \;-\; M_i\,(1 - x_i^c),
+      && \forall i \in L,\ c \in C_i, \label{eq:pp-sinr}\\
+  & y_i \in \{0,1\},\ x_i^c \in \{0,1\}. \nonumber
+\end{align}
+Constraint~\eqref{eq:pp-assign} puts a selected link on exactly one channel.
+Constraint~\eqref{eq:pp-sinr} is the interference budget: when $x_i^c = 1$ it
+reads $I_i \le \Gamma_i^c$, and when $x_i^c = 0$ it is relaxed by the big-M
+$M_i = \sum_{u \ne i} a_{ui}$ (\code{instance.BM[i]}), the most
+interference link $i$ can receive: each other link uses one channel at most,
+so the right-hand side never exceeds it. Any larger value is also valid but
+weakens the LP relaxation.
+There is no MCS index, because the threshold $\beta_i^{B^c}$ already encodes
+the lowest sufficient MCS.
+
+\section{Exact pricing}
+
+Each round builds PP-MILP with the current duals and solves it with Gurobi
+(\code{exact\_pricing}).
+
+\paragraph{Tolerances.}
+Gurobi accepts a binary within \code{IntFeasTol} of $1$, and with
+$x_i^c = 1 - \varepsilon$ the term $M_i(1 - x_i^c)$ loosens
+\eqref{eq:pp-sinr} by $M_i \varepsilon$.
+An earlier version of the code used $M_i \approx 100 + 2\sum_{u \ne i} a_{ui}$.
+With the default tolerances ($\varepsilon = 10^{-5}$, \code{FeasibilityTol}
+$= 10^{-6}$) and budgets $\Gamma_i^c$ as small as $10^{-4}$, this let through
+slots that broke the SINR condition by up to 53\%.
+The pricing therefore uses the tight $M_i$ above and runs with
+\code{FeasibilityTol} $=$ \code{IntFeasTol} $= 10^{-9}$, Gurobi's tightest
+values.
+
+\paragraph{Exact re-check and repair.}
+The slot returned by Gurobi is re-checked with the same test the BRKGA
+decoder uses (Section~\ref{sec:decoder}): plain double arithmetic,
+$I_i \le \Gamma_i^{c_i}$, with no tolerance (\code{sinr\_violations}).
+While some link fails, the failing link with the smallest $\pi_i$ is removed.
+Removing a link only lowers the interference of the others, so this ends
+with a feasible slot.
+Both pricings thus accept exactly the same columns.
+
+\paragraph{Output.}
+Let $z$ be the value $\sum \pi_i$ of the (repaired) slot.
+If $z > 1 + \delta$, with $\delta = 10^{-6}$, the slot is returned as a single
+new column. Otherwise pricing returns nothing, and the loop stops.
+If the stop happens because a repaired slot fell to $z \le 1 + \delta$,
+optimality of the LP is not proven; the program reports this
+(\code{column check: unrepairable}).
+The absolute tolerance $\delta$ matters: with a relative test against $0$,
+values like $z = 1 + 10^{-10}$ from Gurobi's rounding counted as improving,
+and the loop added thousands of columns that left LRMP unchanged.
+
+\section{BRKGA pricing}
+
+The heuristic pricing (\code{src/colgen/brkga\_pricing.cc},
+executable \code{mdvrbsp\_col\_gen\_brkga}) solves PP with a biased
+random-key genetic algorithm.
+
+\subsection{Encoding and decoder}
+\label{sec:decoder}
+
+A chromosome is a vector $\kappa \in [0,1)^n$ with one key per link.
+The decoder (Algorithm~\ref{alg:decoder}, \code{decode\_pricing\_slot})
+considers only links with $\pi_i > 10^{-9}$, since the others add nothing to
+the objective, and inserts them in decreasing key order.
+Each link is placed on the first channel $c \in C_i$ (in index order) where it
+fits its own budget and does not push any link already placed over its
+budget. A link that fits nowhere is left out.
+The fitness is $-\sum_{i \in S} \pi_i$, because the BRKGA framework minimises.
+
+\begin{algorithm}[ht]
+  \caption{Pricing decoder\label{alg:decoder}}
+  \KwIn{keys $\kappa$, duals $\pi$}
+  \KwOut{slot $S$ with channels $c_i$, value $\sum_{i \in S} \pi_i$}
+  $S \leftarrow \emptyset$;\quad $I_u \leftarrow 0$ for all $u$\;
+  \ForEach{$i \in \{j \in L : \pi_j > 10^{-9}\}$ in decreasing order of $\kappa_i$}{
+    \ForEach{$c \in C_i$ in increasing index order}{
+      $R \leftarrow \sum_{u \in S : c_u \in O^c} a_{ui}$
+        \tcp*{interference $i$ would receive}
+      \lIf{$R > \Gamma_i^c$}{\textbf{continue}}
+      \If{$I_u + a_{iu} \le \Gamma_u^{c_u}$ for every $u \in S$ with $c_u \in O^c$}{
+        \lForEach{$u \in S$ with $c_u \in O^c$}{$I_u \leftarrow I_u + a_{iu}$}
+        $I_i \leftarrow R$;\quad $c_i \leftarrow c$;\quad $S \leftarrow S \cup \{i\}$\;
+        \textbf{break}\;
+      }
+    }
+  }
+  \Return{$S$, $(c_i)_{i \in S}$, $\sum_{i \in S} \pi_i$}
+\end{algorithm}
+
+Every slot the decoder returns is feasible by construction: each insertion
+keeps all budgets satisfied, and later insertions are checked against them.
+
+\subsection{Evolution}
+
+Each round runs a fresh BRKGA with the parameters in
+Table~\ref{tab:brkga}. Population $p$ is initialised with random keys and
+decoded. Each generation then:
+\begin{enumerate}
+  \item keeps the $p_e\, p$ best chromosomes (elite);
+  \item adds $p_m\, p$ new random chromosomes (mutants);
+  \item fills the rest by biased uniform crossover of one elite and one
+        non-elite parent, taking each key from the elite parent with
+        probability $\rho_e$.
+\end{enumerate}
+Decoding runs in parallel (OpenMP). The decoder is deterministic, so results
+do not depend on the number of threads.
+
+\begin{table}[ht]
+  \centering
+  \caption{BRKGA pricing parameters (flags of \code{mdvrbsp\_col\_gen\_brkga}).}
+  \label{tab:brkga}
+  \begin{tabular}{llr}
+    \toprule
+    Parameter & Flag & Default \\
+    \midrule
+    population size $p$ & \code{--pricing\_population} & 100 \\
+    decoded populations per round & \code{--pricing\_generations} & 200 \\
+    elite fraction $p_e$ & \code{--pricing\_elite} & 0.2 \\
+    mutant fraction $p_m$ & \code{--pricing\_mutant} & 0.1 \\
+    elite-key probability $\rho_e$ & \code{--pricing\_rhoe} & 0.7 \\
+    decoding threads & \code{--pricing\_threads} & all cores \\
+    columns per round (0 = no cap) & \code{--pricing\_max\_columns} & 0 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Columns returned.}
+After the last generation the final population is scanned best first.
+Every individual with $\sum \pi_i > 1 + \delta$ is re-decoded, and its slot is
+added if it hasn't been seen this round. The scan stops at the first
+individual that doesn't improve, or when \code{--pricing\_max\_columns} is
+reached. Elitism keeps the best chromosome ever decoded in the population,
+so the best column found is always returned.
+
+\paragraph{Seeds.}
+Round $t$ uses the seed $s + \texttt{0x9E3779B9} \cdot t \pmod{2^{32}}$,
+where $s$ is the run's \code{--seed}, so every round has its own
+reproducible stream.
+
+\section{The column-generation loop}
+
+Algorithm~\ref{alg:cg} (\code{solve\_column\_generation}) is shared by both
+pricings, which only differ in the procedure \textsc{Price}.
+
+\begin{algorithm}[ht]
+  \caption{Column generation (price-and-branch)\label{alg:cg}}
+  \KwIn{instance, \textsc{Price}, time limits $T_{cg}$ and $T_{f}$}
+  \KwOut{number of slots, LP value, status}
+  $\mathcal{K}' \leftarrow \{\{i\} : i \in L\}$;\quad
+    $\textit{converged} \leftarrow \textbf{false}$\;
+  \While{elapsed time $< T_{cg}$}{
+    solve LRMP over $\mathcal{K}'$; let $\bar z$ be its value and $\pi$ its duals\;
+    $\mathcal{N} \leftarrow \textsc{Price}(\pi,\ T_{cg} - \text{elapsed time})$\;
+    \If{$\mathcal{N} = \emptyset$}{
+      $\textit{converged} \leftarrow$ (elapsed time $< T_{cg}$)\;
+      \textbf{break}\;
+    }
+    $\mathcal{K}' \leftarrow \mathcal{K}' \cup \mathcal{N}$\;
+  }
+  solve RMP (integer) over $\mathcal{K}'$ with time limit $T_f$\;
+  \Return{its value, $\bar z$, \textit{converged}, Gurobi status of RMP}
+\end{algorithm}
+
+$T_{cg}$ and $T_f$ are \code{--time\_limit} and \code{--final\_time\_limit}
+($0$ means no limit). The exact pricing receives the remaining time as its
+Gurobi time limit; a BRKGA round ignores it, as rounds are short.
+The program prints \code{column generation status: converged|time\_limit}
+and \code{final master status: optimal|time\_limit|\dots}.
+
+\section{What the results mean}
+
+\begin{remark}[Lower bound]
+With exact pricing and status \code{converged}, $\bar z$ is the optimum of the
+LP relaxation of IMP, and $\lceil \bar z \rceil$ is a valid lower bound on the
+number of slots. If the final RMP value equals $\lceil \bar z \rceil$, it is
+optimal for WLS-BD.
+\end{remark}
+
+\begin{remark}[Heuristic pricing]
+With BRKGA pricing, \code{converged} only means that the BRKGA found no
+improving column; one may still exist. Its $\bar z$ is the optimum of LRMP
+over the columns found, which is at least the true LP optimum. It is not a
+lower bound.
+\end{remark}
+
+\begin{remark}[Price-and-branch]
+The integer RMP is solved once, over the columns collected, without
+generating columns inside the branch-and-bound tree. Its value is an upper
+bound on the WLS-BD optimum, and it need not be optimal even after the exact
+pricing converges.
+BRKGA pricing adds many columns per round, which can give the final RMP more
+combinations than the one column per round of the exact pricing.
+\end{remark}
+
+\begin{remark}[Time limit]
+When $T_{cg}$ runs out, $\bar z$ is only an upper estimate of the LP optimum
+for either pricing. The final RMP is still solved over the columns collected,
+so the run returns a feasible schedule.
+\end{remark}
+
+\end{document}

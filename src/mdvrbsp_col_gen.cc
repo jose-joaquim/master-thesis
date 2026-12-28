@@ -3,7 +3,12 @@
 #include "col_gen.h"
 #include "gurobi_c++.h"
 #include "gurobi_c.h"
+#include "pricing_decoder.h"
 #include "run_options.h"
+
+#include "absl/log/log.h"
+
+#include <algorithm>
 
 using namespace std;
 using mt2 = map<pair<int, int>, GRBVar>;
@@ -60,17 +65,20 @@ void build_subproblem(GRBModel &model, mt2 &x, vector<GRBVar> &y,
   model.set(GRB_IntAttr_ModelSense, GRB_MAXIMIZE);
 }
 
-// Solves the pricing sub-problem to optimality and returns its column when
-// the reduced cost 1 - sum(pi y) is negative.
+constexpr double kImprovementTol = 1e-6;
+
 static vector<Column> exact_pricing(GRBEnv &env, const vector<double> &pi,
-                                    int loops) {
+                                    int loops, double time_left) {
   GRBModel sub(env);
   vector<GRBVar> y;
   mt2 x;
   build_subproblem(sub, x, y, pi);
 
   // sub.write("sub" + to_string(loops) + ".lp");
-  sub.set(GRB_IntParam_LogToConsole, 0);
+  sub.set(GRB_DoubleParam_FeasibilityTol, 1e-9);
+  sub.set(GRB_DoubleParam_IntFeasTol, 1e-9);
+  if (time_left < GRB_INFINITY)
+    sub.set(GRB_DoubleParam_TimeLimit, max(0.0, time_left));
   sub.optimize();
 
   if (sub.get(GRB_IntAttr_Status) != GRB_OPTIMAL) {
@@ -80,15 +88,43 @@ static vector<Column> exact_pricing(GRBEnv &env, const vector<double> &pi,
   }
   cout << "sub solved! objective: " << sub.get(GRB_DoubleAttr_ObjVal) << endl;
 
-  double reducedCost = 1 - sub.get(GRB_DoubleAttr_ObjVal);
-  if (approximatelyEqual(reducedCost, 0.0) ||
-      definitelyGreaterThan(reducedCost, 0.0))
+  if (sub.get(GRB_DoubleAttr_ObjVal) <= 1.0 + kImprovementTol)
     return {};
 
+  vector<int> channel_of(instance.N, -1);
+  for (const auto &[ic, var] : x)
+    if (var.get(GRB_DoubleAttr_X) > 0.5)
+      channel_of[ic.first] = ic.second;
+
+  int dropped = 0;
+  for (vector<int> bad = sinr_violations(channel_of); !bad.empty();
+       bad = sinr_violations(channel_of)) {
+    const int worst = *min_element(bad.begin(), bad.end(),
+                                   [&](int a, int b) { return pi[a] < pi[b]; });
+    LOG(WARNING) << "round " << loops << ": link " << worst
+                 << " fails the SINR test outside Gurobi's tolerances; "
+                    "dropped from the column";
+    channel_of[worst] = -1;
+    ++dropped;
+  }
+
   Column col;
+  double value = 0.0;
   for (int l = 0; l < instance.N; ++l)
-    if (y[l].get(GRB_DoubleAttr_X) > 0.5)
+    if (channel_of[l] >= 0) {
       col.push_back(l);
+      value += pi[l];
+    }
+  cout << "column check: dropped " << dropped << " of " << col.size() + dropped
+       << " link(s)" << endl;
+
+  if (value <= 1.0 + kImprovementTol) {
+    LOG(WARNING) << "round " << loops
+                 << ": repaired column no longer improves (sum pi = " << value
+                 << "); stopping, the LP value is not proven optimal";
+    cout << "column check: unrepairable" << endl;
+    return {};
+  }
   return {col};
 }
 
@@ -99,9 +135,10 @@ int main(int argc, char *argv[]) {
   try {
     GRBEnv env;
     env.set(GRB_IntParam_Seed, gurobi_seed());
-    solve_column_generation(env, [&](const vector<double> &pi, int loops) {
-      return exact_pricing(env, pi, loops);
-    });
+    solve_column_generation(
+        env, [&](const vector<double> &pi, int loops, double time_left) {
+          return exact_pricing(env, pi, loops, time_left);
+        });
   } catch (GRBException e) {
     cout << "Error code = " << e.getErrorCode() << endl;
     cout << e.getMessage() << endl;

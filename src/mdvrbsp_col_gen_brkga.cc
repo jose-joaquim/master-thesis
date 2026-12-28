@@ -51,8 +51,7 @@ int main(int argc, char *argv[]) {
     env.set(GRB_IntParam_Seed, gurobi_seed());
     solve_column_generation(
         env,
-        [&](const vector<double> &pi, int loops) {
-          // a different, reproducible BRKGA stream per pricing round
+        [&](const vector<double> &pi, int loops, double /*time_left*/) {
           const uint32_t seed = run_seed + 0x9E3779B9u * uint32_t(loops);
           return brkga_pricing(pi, params, seed);
         },
