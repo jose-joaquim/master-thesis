@@ -6,6 +6,8 @@
 #include "pricing_decoder.h"
 #include "run_options.h"
 
+#include "absl/log/globals.h"
+#include "absl/log/initialize.h"
 #include "absl/log/log.h"
 
 #include <algorithm>
@@ -21,7 +23,7 @@ bool canTransmitUsing(int i, int c) {
 void build_subproblem(GRBModel &model, mt2 &x, vector<GRBVar> &y,
                       vector<double> pi) {
   // variables
-  printf("variables...\n");
+  LOG(INFO) << "pricing model: variables...";
 
   for (int i = 0; i < instance.N; ++i)
     y.push_back(model.addVar(0.0, 1.0, pi[i], GRB_BINARY, "y" + to_string(i)));
@@ -35,7 +37,7 @@ void build_subproblem(GRBModel &model, mt2 &x, vector<GRBVar> &y,
   // constraints
   model.update();
 
-  printf("constraints...\n");
+  LOG(INFO) << "pricing model: constraints...";
   for (int i = 0; i < instance.N; ++i) {
     GRBLinExpr expr = 0;
     for (int c = 0; c < C; ++c)
@@ -67,8 +69,15 @@ void build_subproblem(GRBModel &model, mt2 &x, vector<GRBVar> &y,
 
 constexpr double kImprovementTol = 1e-6;
 
+// What the exact pricing's SINR re-check did over the whole run.
+struct ExactPricingStats {
+  int links_dropped = 0;
+  bool unrepairable = false; // a repaired slot stopped improving
+};
+
 static vector<Column> exact_pricing(GRBEnv &env, const vector<double> &pi,
-                                    int loops, double time_left) {
+                                    int loops, double time_left,
+                                    ExactPricingStats &stats) {
   GRBModel sub(env);
   vector<GRBVar> y;
   mt2 x;
@@ -82,11 +91,12 @@ static vector<Column> exact_pricing(GRBEnv &env, const vector<double> &pi,
   sub.optimize();
 
   if (sub.get(GRB_IntAttr_Status) != GRB_OPTIMAL) {
-    cerr << "pricing not optimal, status " << sub.get(GRB_IntAttr_Status)
-         << endl;
+    LOG(WARNING) << "round " << loops << ": pricing not optimal, status "
+                 << sub.get(GRB_IntAttr_Status);
     return {};
   }
-  cout << "sub solved! objective: " << sub.get(GRB_DoubleAttr_ObjVal) << endl;
+  LOG(INFO) << "round " << loops << ": pricing objective "
+            << sub.get(GRB_DoubleAttr_ObjVal);
 
   if (sub.get(GRB_DoubleAttr_ObjVal) <= 1.0 + kImprovementTol)
     return {};
@@ -115,35 +125,44 @@ static vector<Column> exact_pricing(GRBEnv &env, const vector<double> &pi,
       col.push_back(l);
       value += pi[l];
     }
-  cout << "column check: dropped " << dropped << " of " << col.size() + dropped
-       << " link(s)" << endl;
+  stats.links_dropped += dropped;
+  LOG(INFO) << "round " << loops << ": column check dropped " << dropped
+            << " of " << col.size() + dropped << " link(s)";
 
   if (value <= 1.0 + kImprovementTol) {
     LOG(WARNING) << "round " << loops
                  << ": repaired column no longer improves (sum pi = " << value
                  << "); stopping, the LP value is not proven optimal";
-    cout << "column check: unrepairable" << endl;
+    stats.unrepairable = true;
     return {};
   }
   return {col};
 }
 
 int main(int argc, char *argv[]) {
+  absl::SetStderrThreshold(absl::LogSeverityAtLeast::kInfo);
+  absl::InitializeLog();
   vector<char *> args = parse_run_options(argc, argv);
+  if (args.size() < 2)
+    LOG(FATAL) << "usage: " << args[0] << " [flags] <instance.json>";
   load_instance(args[1]);
 
   try {
     GRBEnv env;
     env.set(GRB_IntParam_Seed, gurobi_seed());
-    solve_column_generation(
+    ExactPricingStats stats;
+    ColGenResult result = solve_column_generation(
         env, [&](const vector<double> &pi, int loops, double time_left) {
-          return exact_pricing(env, pi, loops, time_left);
+          return exact_pricing(env, pi, loops, time_left, stats);
         });
+    result.links_dropped = stats.links_dropped;
+    if (stats.unrepairable)
+      result.colgen_status = "unproven";
+    append_col_gen_result(result, args[1], "exact");
   } catch (GRBException e) {
-    cout << "Error code = " << e.getErrorCode() << endl;
-    cout << e.getMessage() << endl;
-  } catch (...) {
-    cout << "Exception during optimization" << endl;
+    LOG(ERROR) << "Gurobi error " << e.getErrorCode() << ": "
+               << e.getMessage();
+    return 1;
   }
 
   return 0;

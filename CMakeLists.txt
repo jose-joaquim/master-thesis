@@ -100,8 +100,8 @@ if(WITH_GUROBI AND GUROBI_FOUND)
                                         absl::log)
 
   add_executable(mdvrbsp_col_gen src/mdvrbsp_col_gen.cc)
-  target_link_libraries(mdvrbsp_col_gen col_gen pricing_decoder
-                        run_options)
+  target_link_libraries(mdvrbsp_col_gen col_gen pricing_decoder run_options
+                        absl::log_initialize absl::log_globals)
 elseif(WITH_GUROBI)
   message(WARNING "Gurobi not found: skipping vrbsp_ip, vns_math_solver, "
                   "mdvrbsp_ip and mdvrbsp_col_gen (set GUROBI_HOME).")
@@ -149,12 +149,13 @@ if(WITH_BRKGA AND OpenMP_CXX_FOUND)
 
   # Heuristic pricing: runs BRKGA<PricingDecoder, MTRand>.
   add_library(brkga_pricing STATIC src/colgen/brkga_pricing.cc)
-  target_link_libraries(brkga_pricing PUBLIC brkga)
+  target_link_libraries(brkga_pricing PUBLIC brkga absl::log)
 
   if(TARGET col_gen)
     add_executable(mdvrbsp_col_gen_brkga src/mdvrbsp_col_gen_brkga.cc)
     target_link_libraries(mdvrbsp_col_gen_brkga col_gen brkga_pricing
-                          run_options absl::flags)
+                          run_options absl::flags absl::log_initialize
+                          absl::log_globals)
   endif()
 elseif(WITH_BRKGA)
   message(WARNING "OpenMP not found: skipping brkga_decoder and "

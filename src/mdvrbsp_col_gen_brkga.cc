@@ -2,6 +2,9 @@
 // mdvrbsp_col_gen; the loop stops when the BRKGA finds no improving column,
 // so the final LP value is not a proven lower bound.
 #include "absl/flags/flag.h"
+#include "absl/log/globals.h"
+#include "absl/log/initialize.h"
+#include "absl/log/log.h"
 #include "basic.h"
 #include "brkga_pricing.h"
 #include "col_gen.h"
@@ -26,11 +29,11 @@ ABSL_FLAG(unsigned, pricing_max_columns, 0,
           "column in the final population)");
 
 int main(int argc, char *argv[]) {
+  absl::SetStderrThreshold(absl::LogSeverityAtLeast::kInfo);
+  absl::InitializeLog();
   vector<char *> args = parse_run_options(argc, argv);
-  if (args.size() < 2) {
-    cerr << "usage: " << args[0] << " [flags] <instance.json>" << endl;
-    return 1;
-  }
+  if (args.size() < 2)
+    LOG(FATAL) << "usage: " << args[0] << " [flags] <instance.json>";
   load_instance(args[1]);
 
   BrkgaPricingParams params;
@@ -49,18 +52,16 @@ int main(int argc, char *argv[]) {
   try {
     GRBEnv env;
     env.set(GRB_IntParam_Seed, gurobi_seed());
-    solve_column_generation(
-        env,
-        [&](const vector<double> &pi, int loops, double /*time_left*/) {
+    const ColGenResult result = solve_column_generation(
+        env, [&](const vector<double> &pi, int loops, double /*time_left*/) {
           const uint32_t seed = run_seed + 0x9E3779B9u * uint32_t(loops);
           return brkga_pricing(pi, params, seed);
-        },
-        "brkga_");
+        });
+    append_col_gen_result(result, args[1], "brkga");
   } catch (GRBException e) {
-    cout << "Error code = " << e.getErrorCode() << endl;
-    cout << e.getMessage() << endl;
-  } catch (...) {
-    cout << "Exception during optimization" << endl;
+    LOG(ERROR) << "Gurobi error " << e.getErrorCode() << ": "
+               << e.getMessage();
+    return 1;
   }
 
   return 0;

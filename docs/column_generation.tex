@@ -164,8 +164,8 @@ Let $z$ be the value $\sum \pi_i$ of the (repaired) slot.
 If $z > 1 + \delta$, with $\delta = 10^{-6}$, the slot is returned as a single
 new column. Otherwise pricing returns nothing, and the loop stops.
 If the stop happens because a repaired slot fell to $z \le 1 + \delta$,
-optimality of the LP is not proven; the program reports this
-(\code{column check: unrepairable}).
+optimality of the LP is not proven; the program reports this as the status
+\code{unproven}.
 The absolute tolerance $\delta$ matters: with a relative test against $0$,
 values like $z = 1 + 10^{-10}$ from Gurobi's rounding counted as improving,
 and the loop added thousands of columns that left LRMP unchanged.
@@ -265,28 +265,38 @@ pricings, which only differ in the procedure \textsc{Price}.
 
 \begin{algorithm}[ht]
   \caption{Column generation (price-and-branch)\label{alg:cg}}
-  \KwIn{instance, \textsc{Price}, time limits $T_{cg}$ and $T_{f}$}
+  \KwIn{instance, \textsc{Price}, time limit $T$}
   \KwOut{number of slots, LP value, status}
   $\mathcal{K}' \leftarrow \{\{i\} : i \in L\}$;\quad
     $\textit{converged} \leftarrow \textbf{false}$\;
-  \While{elapsed time $< T_{cg}$}{
+  \While{elapsed time $< T$}{
     solve LRMP over $\mathcal{K}'$; let $\bar z$ be its value and $\pi$ its duals\;
-    $\mathcal{N} \leftarrow \textsc{Price}(\pi,\ T_{cg} - \text{elapsed time})$\;
+    $\mathcal{N} \leftarrow \textsc{Price}(\pi,\ T - \text{elapsed time})$\;
     \If{$\mathcal{N} = \emptyset$}{
-      $\textit{converged} \leftarrow$ (elapsed time $< T_{cg}$)\;
+      $\textit{converged} \leftarrow$ (elapsed time $< T$)\;
       \textbf{break}\;
     }
     $\mathcal{K}' \leftarrow \mathcal{K}' \cup \mathcal{N}$\;
   }
-  solve RMP (integer) over $\mathcal{K}'$ with time limit $T_f$\;
+  solve RMP (integer) over $\mathcal{K}'$ with the time left,
+    starting from the last LRMP solution rounded up\;
   \Return{its value, $\bar z$, \textit{converged}, Gurobi status of RMP}
 \end{algorithm}
 
-$T_{cg}$ and $T_f$ are \code{--time\_limit} and \code{--final\_time\_limit}
-($0$ means no limit). The exact pricing receives the remaining time as its
-Gurobi time limit; a BRKGA round ignores it, as rounds are short.
-The program prints \code{column generation status: converged|time\_limit}
-and \code{final master status: optimal|time\_limit|\dots}.
+$T$ is \code{--time\_limit} ($0$ means no limit) and covers the whole run.
+The exact pricing receives the remaining time as its Gurobi time limit; a
+BRKGA round ignores it, as rounds are short. The final RMP gets whatever time
+is left, which may be close to zero; rounding up a feasible LRMP solution keeps
+every link covered, so it is a feasible start and the run always returns a
+schedule. If Gurobi stops before reading the start (no time left) and returns
+no solution, the run reports the value of the start itself, with master
+status \code{warm\_start}.
+Each run appends one CSV row (with a header if the file is new) to
+\code{--result\_file}, with the column-generation status
+(\code{converged}, \code{time\_limit} or \code{unproven}), the Gurobi
+status of the final master, the objective, the last LP value, the numbers of
+rounds, columns and dropped links, and the times of the loop and of the final
+master.
 
 \section{What the results mean}
 
@@ -314,7 +324,7 @@ combinations than the one column per round of the exact pricing.
 \end{remark}
 
 \begin{remark}[Time limit]
-When $T_{cg}$ runs out, $\bar z$ is only an upper estimate of the LP optimum
+When $T$ runs out, $\bar z$ is only an upper estimate of the LP optimum
 for either pricing. The final RMP is still solved over the columns collected,
 so the run returns a feasible schedule.
 \end{remark}

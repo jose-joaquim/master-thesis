@@ -503,9 +503,15 @@ double run(const string &instance_path, int ch_slots) {
     if (approximatelyEqual(bound, GRB_INFINITY * 1.0))
       bound = -1.0;
 
-    LOG(INFO) << "status " << gurobi_status_name(status) << ", objective "
-              << objective << ", bound " << bound << ", gap " << gap
-              << ", SINR violations " << violations;
+    LOG(INFO) << "CH slots " << ch_slots << ", status "
+              << gurobi_status_name(status) << ", objective " << objective
+              << ", bound " << bound << ", gap " << gap << ", vars "
+              << model.get(GRB_IntAttr_NumVars) << ", constrs "
+              << model.get(GRB_IntAttr_NumConstrs) << ", nonzeros "
+              << model.get(GRB_DoubleAttr_DNumNZs) << ", nodes "
+              << model.get(GRB_DoubleAttr_NodeCount) << ", runtime "
+              << model.get(GRB_DoubleAttr_Runtime) << " s, SINR violations "
+              << violations;
     append_result(instance_path, ch_slots, gurobi_status_name(status),
                   objective, bound, gap, violations, model, build_time);
     return objective;

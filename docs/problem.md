@@ -360,21 +360,25 @@ set).
     - A failing link is dropped, the one with the smallest $\pi$ first. This
       is needed because with the default tolerances the big-M rows accepted
       slots that broke SINR by up to 53% (on `du` U_32_26).
-    - If the repaired slot no longer improves, pricing stops and prints
-      `column check: unrepairable`, which the script reports as
-      `colgen_status = unproven`.
+    - If the repaired slot no longer improves, pricing stops and the
+      result row has `colgen_status = unproven`; `links_dropped` counts
+      the links removed over the run.
 - **Stopping rule**: stop when no improving column is found, or when the
-  `--time_limit` budget (seconds for master LPs plus pricing; 0 = none)
-  runs out. Then solve the integer master once over all the columns
-  collected, under Gurobi's `--final_time_limit` (0 = none). This is
+  `--time_limit` budget runs out. It covers the whole run (master LPs,
+  pricing and the final master; 0 = none). Then solve the integer master
+  once over all the columns collected, with the time left, starting from
+  the last LP solution rounded up, which is always feasible. This is
   price-and-branch, not branch-and-price.
   - The exact pricing MILP gets the remaining budget as its Gurobi
     `TimeLimit`.
   - The budget is checked between rounds, so the LP is never cut off.
-- **Output**: stdout prints `column generation status: converged|time_limit`
-  and `final master status: optimal|time_limit|...`. These are the
-  `colgen_status` and `master_status` columns of
-  `experiments/run_col_gen.py`.
+- **Output**: each run appends one CSV row, with a header if the file is
+  new, to `--result_file` (default `col_gen_result.csv`; written by
+  `append_col_gen_result`): `instance, seed, pricing, colgen_status
+  (converged|time_limit|unproven), master_status (optimal|time_limit|...|warm_start),
+  objective, lp_bound, iterations, columns_added, links_dropped,
+  loop_time_s, final_time_s`. Progress goes to the absl log (stderr); the
+  Gurobi log goes to stdout. `mdvrbsp_ip` follows the same pattern.
 - **Bounds**:
   - Only with `converged` is the final LP value the LP optimum, and so a
     valid lower bound. With `time_limit` it is an upper estimate of the LP
@@ -382,6 +386,9 @@ set).
   - The integer result is proven optimal when it equals
     $\lceil \text{LP} \rceil$ of a converged run. With
     `master_status = time_limit` it is only the best solution Gurobi found.
+    With `master_status = warm_start` Gurobi stopped (no time left) before
+    finding any solution, and the objective is the value of the start
+    solution: the last LP solution rounded up.
 
 #### Column Generation (BRKGA as the pricing algorithm)
 
@@ -402,8 +409,7 @@ run each round.
   `--pricing_elite`, `--pricing_mutant`, `--pricing_rhoe` and
   `--pricing_threads`.
 - **Seed**: each round uses `seed + 0x9E3779B9 * round`.
-- **Time limits**: `--time_limit` and `--final_time_limit` behave as in the
-  exact version, except that a BRKGA round ignores the remaining budget. The
+- **Time limit**: `--time_limit` behaves as in the exact version, except that a BRKGA round ignores the remaining budget. The
   budget is only checked between rounds, which are short.
 - **Bounds**: the heuristic can miss improving columns, so the final LP value
   is only an upper estimate of the LP optimum, **not** a lower bound.

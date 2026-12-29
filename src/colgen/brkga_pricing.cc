@@ -4,6 +4,8 @@
 #include "brkga.h"
 #include "pricing_decoder.h"
 
+#include "absl/log/log.h"
+
 #include <algorithm>
 #include <set>
 
@@ -39,8 +41,8 @@ vector<vector<int>> brkga_pricing(const vector<double> &pi,
       columns.push_back(std::move(slot.links));
   }
 
-  cout << "brkga pricing: best sum pi " << -algorithm.getBestFitness() << ", "
-       << columns.size() << " improving column(s) in the final population"
-       << endl;
+  LOG(INFO) << "brkga pricing: best sum pi " << -algorithm.getBestFitness()
+            << ", " << columns.size()
+            << " improving column(s) in the final population";
   return columns;
 }

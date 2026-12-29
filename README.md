@@ -31,8 +31,9 @@ differently per executable.
 | `brkga_pricing`   | `src/colgen/brkga_pricing.cc`   | BRKGA pricing for `col_gen` (`mdvrbsp_col_gen_brkga`)                               |
 
 `mdvrbsp_col_gen` prices exactly with Gurobi; `mdvrbsp_col_gen_brkga` prices
-with a BRKGA (`--pricing_*` flags) and writes its files with a `brkga_`
-prefix (`brkga_obj`, `brkga_master<k>.lp`) so both can run in one directory.
+with a BRKGA (`--pricing_*` flags). Both append one CSV row with a header
+to `--result_file` (default `col_gen_result.csv`) and log with absl; the
+`pricing` column tells them apart.
 Its loop stops when the BRKGA finds no improving column, so its final LP value
 is not a proven lower bound.
 
